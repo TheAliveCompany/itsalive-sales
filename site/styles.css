@@ -1,4 +1,18 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
+
+/* Focus styles for keyboard navigation */
+:focus-visible {
+  outline: 2px solid #7b2dff;
+  outline-offset: 2px;
+}
+a:focus-visible,
+button:focus-visible,
+.nav-btn:focus-visible,
+.cta:focus-visible {
+  outline: 2px solid #00d4ff;
+  outline-offset: 2px;
+}
+
 body {
   font-family: system-ui, -apple-system, sans-serif;
   background: #0a0a0b;
