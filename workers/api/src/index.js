@@ -130,6 +130,27 @@ function generateToken() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// D1 retry helper for transient timeout errors
+async function withD1Retry(fn, maxRetries = 3) {
+  let lastError;
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      // Only retry on D1 timeout/reset errors
+      if (error.message && error.message.includes('D1') && 
+          (error.message.includes('timeout') || error.message.includes('reset'))) {
+        // Exponential backoff: 100ms, 200ms, 400ms
+        await new Promise(r => setTimeout(r, 100 * Math.pow(2, attempt)));
+        continue;
+      }
+      throw error; // Non-retryable error
+    }
+  }
+  throw lastError;
+}
+
 // Cloudflare Zone API helpers for custom domains
 async function createZoneForDomain(env, domain) {
   if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID) {
@@ -3446,6 +3467,34 @@ const stats = await fetch('/_db/posts/_stats?group=status').then(r => r.json());
 await fetch('/_db/{collection}/{id}', { method: 'DELETE', credentials: 'include' });
 \`\`\`
 
+### Raw content endpoint
+Serve a document field with a custom Content-Type. Perfect for iCal feeds, RSS, or any raw content.
+
+\`\`\`javascript
+// Serve iCal feed - returns raw text with text/calendar Content-Type
+// URL: /_db/calendars/my-calendar/_raw/icsContent?content_type=text/calendar
+// Calendar apps can subscribe to: webcal://myapp.itsalive.co/_db/calendars/feed/_raw/ics?content_type=text/calendar
+
+// Store the iCal content
+await fetch('/_db/calendars/family', {
+  method: 'PUT',
+  headers: { 'Content-Type': 'application/json' },
+  credentials: 'include',
+  body: JSON.stringify({
+    name: 'Family Calendar',
+    ics: 'BEGIN:VCALENDAR\\nVERSION:2.0\\n...'
+  })
+});
+
+// Access raw iCal content (public if collection has public_read)
+// GET /_db/calendars/family/_raw/ics?content_type=text/calendar
+\`\`\`
+
+| Parameter | Description |
+|-----------|-------------|
+| \`:field\` | The document field to return |
+| \`content_type\` | Content-Type header (default: text/plain) |
+
 ### Bulk create/update (up to 100 docs)
 \`\`\`javascript
 const res = await fetch('/_db/{collection}/_bulk', {
@@ -4011,6 +4060,96 @@ await fetch('/_og/routes', {
 | \`title_field\` | No | Document field for og:title |
 | \`description_field\` | No | Document field for og:description |
 | \`image_field\` | No | Document field for og:image |
+
+## Serverless Functions
+
+Create \`/api/*.js\` files to add server-side endpoints:
+
+\`\`\`javascript
+// api/oauth/callback.js
+export default async function handler({ request, env, user, db, fetch, Response }) {
+  // env contains your secrets from .env.itsalive
+  const tokens = await fetch('https://api.example.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ secret: env.API_SECRET, code: request.query.code }),
+  }).then(r => r.json());
+
+  await db.set('tokens', user.id, tokens);
+  return Response.redirect('/dashboard');
+}
+\`\`\`
+
+### File Structure
+\`\`\`
+project/
+├── index.html
+├── api/
+│   ├── hello.js              # GET/POST /api/hello
+│   ├── oauth/callback.js     # GET/POST /api/oauth/callback
+│   └── webhooks/stripe.js    # POST /api/webhooks/stripe
+└── .env.itsalive             # Secrets (never uploaded to R2)
+\`\`\`
+
+### Secrets
+
+Create \`.env.itsalive\` in your project root (add to .gitignore):
+\`\`\`
+STRIPE_SECRET=sk_live_xxx
+PLAID_CLIENT_ID=xxx
+PLAID_SECRET=xxx
+\`\`\`
+
+Secrets are encrypted at rest and only accessible in server-side functions.
+
+### Available in Functions
+
+| Name | Description |
+|------|-------------|
+| \`request\` | { method, url, headers, query, json(), text(), formData() } |
+| \`env\` | Your secrets from .env.itsalive as key-value object |
+| \`user\` | Logged-in user { id, email } or null |
+| \`db\` | { get(collection, id), set(collection, id, data), delete(collection, id), list(collection, opts) } |
+| \`fetch\` | Make HTTP requests (max 50 per invocation) |
+| \`Response\` | { json(data, init?), text(str, init?), redirect(url, status?) } |
+
+### Examples
+
+\`\`\`javascript
+// api/hello.js - Simple JSON response
+export default async function handler({ Response }) {
+  return Response.json({ hello: 'world' });
+}
+\`\`\`
+
+\`\`\`javascript
+// api/webhooks/stripe.js - Webhook handler with secrets
+export default async function handler({ request, env, db, Response }) {
+  const payload = await request.text();
+  const event = JSON.parse(payload);
+
+  if (event.type === 'payment_intent.succeeded') {
+    await db.set('payments', event.data.object.id, {
+      amount: event.data.object.amount,
+      status: 'succeeded',
+    });
+  }
+
+  return Response.json({ received: true });
+}
+\`\`\`
+
+\`\`\`javascript
+// api/user/profile.js - Authenticated endpoint
+export default async function handler({ user, db, Response }) {
+  if (!user) {
+    return Response.json({ error: 'Login required' }, { status: 401 });
+  }
+
+  const profile = await db.get('profiles', user.id);
+  return Response.json({ profile });
+}
+\`\`\`
 `;
 
   return new Response(template, {
@@ -4831,26 +4970,32 @@ router.get('/auth/verify', async (request, env) => {
   // Delete used token
   await env.EMAIL_TOKENS.delete(`login:${token}`);
 
-  // Create or get user
-  let user = await env.DB.prepare(
-    'SELECT id FROM app_users WHERE app_subdomain = ? AND email = ?'
-  ).bind(subdomain, email).first();
+  // Create or get user (with retry for D1 timeouts)
+  let user = await withD1Retry(() => 
+    env.DB.prepare(
+      'SELECT id FROM app_users WHERE app_subdomain = ? AND email = ?'
+    ).bind(subdomain, email).first()
+  );
 
   if (!user) {
     const userId = generateId();
-    await env.DB.prepare(
-      'INSERT INTO app_users (id, app_subdomain, email) VALUES (?, ?, ?)'
-    ).bind(userId, subdomain, email).run();
+    await withD1Retry(() => 
+      env.DB.prepare(
+        'INSERT INTO app_users (id, app_subdomain, email) VALUES (?, ?, ?)'
+      ).bind(userId, subdomain, email).run()
+    );
     user = { id: userId };
   }
 
-  // Create session
+  // Create session (with retry for D1 timeouts)
   const sessionToken = generateToken();
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(); // 30 days
 
-  await env.DB.prepare(
-    'INSERT INTO sessions (token, app_subdomain, user_id, expires_at) VALUES (?, ?, ?, ?)'
-  ).bind(sessionToken, subdomain, user.id, expiresAt).run();
+  await withD1Retry(() => 
+    env.DB.prepare(
+      'INSERT INTO sessions (token, app_subdomain, user_id, expires_at) VALUES (?, ?, ?, ?)'
+    ).bind(sessionToken, subdomain, user.id, expiresAt).run()
+  );
 
   if (customDomain) {
     // Custom domain: can't set cookie from api.itsalive.co for another domain
@@ -5571,6 +5716,62 @@ router.get('/db/:collection/:id', async (request, env) => {
   }
 
   return JSON.parse(doc.data);
+});
+
+// GET /db/:collection/:id/_raw/:field - Get raw field content with custom Content-Type
+// Useful for iCal feeds, RSS, or any raw content that needs specific Content-Type
+router.get('/db/:collection/:id/_raw/:field', async (request, env) => {
+  const { collection, id, field } = request.params;
+  const url = new URL(request.url);
+  const deploy_token = url.searchParams.get('deploy_token');
+  const contentType = url.searchParams.get('content_type') || 'text/plain';
+
+  let subdomain = getSubdomain(request);
+
+  // If no subdomain from headers, try deploy_token
+  if (!subdomain && deploy_token) {
+    const tokenData = await env.DB.prepare(
+      'SELECT subdomain FROM deploy_tokens WHERE token = ?'
+    ).bind(deploy_token).first();
+    if (tokenData) subdomain = tokenData.subdomain;
+  }
+
+  if (!subdomain) {
+    return new Response('Could not determine app', { status: 400 });
+  }
+
+  // Check if public read is allowed
+  const isPublic = await isCollectionPublic(env, subdomain, collection);
+
+  if (!deploy_token && !isPublic) {
+    const user = await getSession(request, env);
+    if (!user) {
+      return new Response('Not authorized', { status: 401 });
+    }
+  }
+
+  const doc = await env.DB.prepare(
+    'SELECT data FROM app_data WHERE app_subdomain = ? AND collection = ? AND doc_id = ?'
+  ).bind(subdomain, collection, id).first();
+
+  if (!doc) {
+    return new Response('Not found', { status: 404 });
+  }
+
+  const data = JSON.parse(doc.data);
+  const value = data[field];
+
+  if (value === undefined) {
+    return new Response('Field not found', { status: 404 });
+  }
+
+  // Return raw content with specified Content-Type
+  return new Response(String(value), {
+    headers: {
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=60',
+    },
+  });
 });
 
 // PUT /db/:collection/:id - Save document
@@ -9235,6 +9436,256 @@ router.delete('/og/routes', async (request, env) => {
   return { ok: true };
 });
 
+// ============ SERVERLESS FUNCTIONS ============
+
+// Encryption helpers for secrets
+async function deriveKey(env, subdomain) {
+  const encoder = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(env.SECRETS_MASTER_KEY), 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: encoder.encode(subdomain), info: encoder.encode('secrets') },
+    keyMaterial, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+  );
+}
+
+async function encryptSecret(env, subdomain, value) {
+  const key = await deriveKey(env, subdomain);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(value);
+  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+  const combined = new Uint8Array(iv.length + encrypted.byteLength);
+  combined.set(iv);
+  combined.set(new Uint8Array(encrypted), iv.length);
+  return btoa(String.fromCharCode(...combined));
+}
+
+async function decryptSecret(env, subdomain, encrypted) {
+  const key = await deriveKey(env, subdomain);
+  const combined = Uint8Array.from(atob(encrypted), c => c.charCodeAt(0));
+  const iv = combined.slice(0, 12);
+  const data = combined.slice(12);
+  const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+  return new TextDecoder().decode(decrypted);
+}
+
+async function loadAppSecrets(env, subdomain) {
+  const result = await env.DB.prepare('SELECT key, encrypted_value FROM app_secrets WHERE app_subdomain = ?').bind(subdomain).all();
+  const secrets = {};
+  for (const row of result.results || []) {
+    secrets[row.key] = await decryptSecret(env, subdomain, row.encrypted_value);
+  }
+  return secrets;
+}
+
+async function getSessionFromToken(env, subdomain, token) {
+  const session = await env.DB.prepare(
+    'SELECT s.user_id, u.email FROM sessions s JOIN app_users u ON s.user_id = u.id WHERE s.token = ? AND s.app_subdomain = ? AND s.expires_at > datetime(\'now\')'
+  ).bind(token, subdomain).first();
+  return session ? { id: session.user_id, email: session.email } : null;
+}
+
+async function logFunctionExecution(env, subdomain, path, method, status, duration, error, userId) {
+  try {
+    await env.DB.prepare(
+      'INSERT INTO function_logs (id, app_subdomain, path, method, status, duration_ms, error_message, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).bind(generateId(), subdomain, path, method, status, duration, error, userId || null).run();
+  } catch (e) {
+    // Don't fail the request if logging fails
+  }
+}
+
+function createScopedDb(env, subdomain, user) {
+  return {
+    get: async (collection, id) => {
+      const r = await env.DB.prepare(
+        'SELECT data FROM app_data WHERE app_subdomain = ? AND collection = ? AND doc_id = ?'
+      ).bind(subdomain, collection, id).first();
+      return r ? JSON.parse(r.data) : null;
+    },
+    set: async (collection, id, data) => {
+      await env.DB.prepare(`
+        INSERT INTO app_data (app_subdomain, collection, doc_id, data, created_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, datetime('now'))
+        ON CONFLICT(app_subdomain, collection, doc_id) DO UPDATE SET data = excluded.data, updated_at = datetime('now')
+      `).bind(subdomain, collection, id, JSON.stringify(data), user?.id || null).run();
+    },
+    delete: async (collection, id) => {
+      await env.DB.prepare(
+        'DELETE FROM app_data WHERE app_subdomain = ? AND collection = ? AND doc_id = ?'
+      ).bind(subdomain, collection, id).run();
+    },
+    list: async (collection, opts = {}) => {
+      const limit = Math.min(opts.limit || 100, 1000);
+      const r = await env.DB.prepare(
+        'SELECT doc_id, data FROM app_data WHERE app_subdomain = ? AND collection = ? LIMIT ?'
+      ).bind(subdomain, collection, limit).all();
+      return (r.results || []).map(row => ({ id: row.doc_id, ...JSON.parse(row.data) }));
+    },
+  };
+}
+
+function createScopedFetch() {
+  let count = 0;
+  return async (url, init = {}) => {
+    if (++count > 50) throw new Error('Rate limit: max 50 fetch requests per invocation');
+    return fetch(url, init);
+  };
+}
+
+async function executeFunction(env, subdomain, code, request, user, secrets) {
+  const startTime = Date.now();
+  const url = new URL(request.url);
+
+  const context = {
+    request: {
+      method: request.method,
+      url: request.url,
+      headers: Object.fromEntries(request.headers),
+      query: Object.fromEntries(url.searchParams),
+      json: () => request.json(),
+      text: () => request.text(),
+      formData: () => request.formData(),
+    },
+    env: Object.freeze({ ...secrets }),
+    user: user ? Object.freeze({ id: user.id, email: user.email }) : null,
+    db: createScopedDb(env, subdomain, user),
+    fetch: createScopedFetch(),
+    Response: {
+      json: (data, init = {}) => new Response(JSON.stringify(data), {
+        ...init, headers: { 'Content-Type': 'application/json', ...init.headers }
+      }),
+      text: (text, init = {}) => new Response(text, init),
+      redirect: (url, status = 302) => Response.redirect(url, status),
+    },
+  };
+
+  try {
+    // Strip export default syntax so code works in dynamic function
+    const processedCode = code
+      .replace(/export\s+default\s+async\s+function\s+/g, 'async function ')
+      .replace(/export\s+default\s+function\s+/g, 'function ')
+      .replace(/export\s+default\s+/g, 'var _default = ');
+
+    const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+    const fn = new AsyncFunction('ctx', `
+      const { request, env, user, db, fetch, Response } = ctx;
+      ${processedCode}
+      if (typeof handler === 'function') return handler(ctx);
+      if (typeof _default === 'function') return _default(ctx);
+      return null;
+    `);
+
+    const result = await fn(context);
+    const duration = Date.now() - startTime;
+
+    await logFunctionExecution(env, subdomain, url.pathname, request.method, result?.status || 200, duration, null, user?.id);
+
+    return result || new Response(null, { status: 204 });
+  } catch (error) {
+    const duration = Date.now() - startTime;
+    await logFunctionExecution(env, subdomain, url.pathname, request.method, 500, duration, error.message, user?.id);
+
+    return new Response(JSON.stringify({ error: 'Function error', message: error.message }), {
+      status: 500, headers: { 'Content-Type': 'application/json' }
+    });
+  }
+}
+
+// ALL /functions/* - Execute serverless function
+router.all('/functions/*', async (request, env) => {
+  const subdomain = request.headers.get('X-Subdomain') || getSubdomain(request);
+  if (!subdomain) {
+    return new Response(JSON.stringify({ error: 'Missing subdomain' }), {
+      status: 400, headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
+  const url = new URL(request.url);
+  const functionPath = url.pathname.replace('/functions/', '');
+
+  // Load function code from R2
+  const codeKey = `${subdomain}/_functions/api/${functionPath}.js`;
+  const codeObject = await env.SITES.get(codeKey);
+
+  if (!codeObject) {
+    return new Response(JSON.stringify({ error: 'Function not found' }), {
+      status: 404, headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
+  const code = await codeObject.text();
+
+  // Get user session if present
+  const sessionToken = request.headers.get('X-Session-Token');
+  const user = sessionToken ? await getSessionFromToken(env, subdomain, sessionToken) : null;
+
+  // Load secrets
+  const secrets = await loadAppSecrets(env, subdomain);
+
+  // Execute function
+  return await executeFunction(env, subdomain, code, request, user, secrets);
+});
+
+// PUT /secrets/:key - Set a secret (deploy token auth)
+router.put('/secrets/:key', async (request, env) => {
+  const { key } = request.params;
+  const { value, deploy_token } = await request.json();
+
+  if (!deploy_token) {
+    return new Response(JSON.stringify({ error: 'deploy_token required' }), { status: 401 });
+  }
+
+  const token = await env.DB.prepare('SELECT subdomain FROM deploy_tokens WHERE token = ?').bind(deploy_token).first();
+  if (!token) {
+    return new Response(JSON.stringify({ error: 'Invalid token' }), { status: 401 });
+  }
+
+  if (!/^[A-Z][A-Z0-9_]*$/.test(key)) {
+    return new Response(JSON.stringify({ error: 'Key must be UPPER_SNAKE_CASE' }), { status: 400 });
+  }
+
+  const encrypted = await encryptSecret(env, token.subdomain, value);
+  await env.DB.prepare(`
+    INSERT INTO app_secrets (app_subdomain, key, encrypted_value) VALUES (?, ?, ?)
+    ON CONFLICT(app_subdomain, key) DO UPDATE SET encrypted_value = excluded.encrypted_value, updated_at = datetime('now')
+  `).bind(token.subdomain, key, encrypted).run();
+
+  return { success: true };
+});
+
+// GET /secrets - List secret keys (deploy token auth)
+router.get('/secrets', async (request, env) => {
+  const deploy_token = request.headers.get('Authorization')?.replace('Bearer ', '');
+  if (!deploy_token) {
+    return new Response(JSON.stringify({ error: 'Authorization required' }), { status: 401 });
+  }
+
+  const token = await env.DB.prepare('SELECT subdomain FROM deploy_tokens WHERE token = ?').bind(deploy_token).first();
+  if (!token) {
+    return new Response(JSON.stringify({ error: 'Invalid token' }), { status: 401 });
+  }
+
+  const result = await env.DB.prepare('SELECT key, updated_at FROM app_secrets WHERE app_subdomain = ?').bind(token.subdomain).all();
+  return { secrets: result.results || [] };
+});
+
+// DELETE /secrets/:key - Delete a secret (deploy token auth)
+router.delete('/secrets/:key', async (request, env) => {
+  const { key } = request.params;
+  const deploy_token = request.headers.get('Authorization')?.replace('Bearer ', '');
+  if (!deploy_token) {
+    return new Response(JSON.stringify({ error: 'Authorization required' }), { status: 401 });
+  }
+
+  const token = await env.DB.prepare('SELECT subdomain FROM deploy_tokens WHERE token = ?').bind(deploy_token).first();
+  if (!token) {
+    return new Response(JSON.stringify({ error: 'Invalid token' }), { status: 401 });
+  }
+
+  await env.DB.prepare('DELETE FROM app_secrets WHERE app_subdomain = ? AND key = ?').bind(token.subdomain, key).run();
+  return { success: true };
+});
+
 // 404 handler
 router.all('*', () => new Response(errorPage({
   title: 'Not Found',
@@ -9343,6 +9794,36 @@ export default {
               'UPDATE jobs SET status = ?, run_at = ?, last_error = ? WHERE id = ?'
             ).bind('pending', retryAt.toISOString(), e.message, job.id).run();
           }
+        }
+      })());
+    }
+
+    // Cleanup: Delete expired sessions (run every ~5 minutes based on minute)
+    if (now.getMinutes() % 5 === 0) {
+      ctx.waitUntil((async () => {
+        try {
+          // Delete sessions that expired more than 1 hour ago (batch delete with limit)
+          const cutoff = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+          await env.DB.prepare(
+            'DELETE FROM sessions WHERE expires_at < ? LIMIT 1000'
+          ).bind(cutoff).run();
+        } catch (e) {
+          console.error('Session cleanup failed:', e.message);
+        }
+      })());
+    }
+
+    // Cleanup: Delete old completed/failed jobs (run every ~15 minutes)
+    if (now.getMinutes() % 15 === 0) {
+      ctx.waitUntil((async () => {
+        try {
+          // Delete jobs completed more than 7 days ago
+          const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+          await env.DB.prepare(
+            'DELETE FROM jobs WHERE status IN (?, ?) AND completed_at < ? LIMIT 500'
+          ).bind('completed', 'failed', cutoff).run();
+        } catch (e) {
+          console.error('Job cleanup failed:', e.message);
         }
       })());
     }

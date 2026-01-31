@@ -318,7 +318,7 @@ async function main() {
   // Find files to deploy
   const searchPath = join(process.cwd(), publishDir);
 
-  const files = await glob('**/*', {
+  const allFiles = await glob('**/*', {
     cwd: searchPath,
     ignore: [
       'node_modules/**',
@@ -332,6 +332,11 @@ async function main() {
     ],
     nodir: true,
   });
+
+  // Separate static files from function files
+  const functionFiles = allFiles.filter(f => f.startsWith('api/') && f.endsWith('.js'));
+  const files = allFiles.filter(f => !(f.startsWith('api/') && f.endsWith('.js')));
+  const functionPublishDir = publishDir; // Preserve for function uploads if publishDir changes
 
   // Check for index.html (only warn, don't block)
   const hasIndex = files.some(f => f === 'index.html' || f.endsWith('/index.html'));
@@ -356,6 +361,13 @@ async function main() {
       config = await firstDeploy(starterFiles, publishDir, config.subdomain, config.email);
       config.publishDir = publishDir;
       await writeFile(configPath, JSON.stringify(config, null, 2));
+
+      // Upload function files if any exist
+      if (functionFiles.length > 0) {
+        await uploadFunctions(functionFiles, config.deployToken, functionPublishDir, config.subdomain);
+      }
+      await uploadSecrets(config.deployToken);
+
       await writeItsaliveMd(config.domain, publishDir);
 
       const url = `https://${config.domain}`;
@@ -376,6 +388,14 @@ async function main() {
       config.publishDir = publishDir;
       await writeFile(configPath, JSON.stringify(config, null, 2));
     }
+
+    // Upload function files (api/*.js → _functions/api/*.js in R2)
+    if (functionFiles.length > 0) {
+      await uploadFunctions(functionFiles, config.deployToken, functionPublishDir, config.subdomain);
+    }
+
+    // Upload secrets from .env.itsalive
+    await uploadSecrets(config.deployToken);
 
     // Write/update ITSALIVE.md (in project root, not publish dir)
     await writeItsaliveMd(config.domain, publishDir);
@@ -521,6 +541,55 @@ async function uploadFiles(files, baseUrl, deployToken = null, publishDir = '.')
   }
 
   spinner.succeed(`Uploaded ${total} files`);
+}
+
+async function uploadFunctions(functionFiles, deployToken, publishDir, subdomain) {
+  console.log(chalk.cyan(`\n  Deploying ${functionFiles.length} function(s)...`));
+
+  for (const file of functionFiles) {
+    const filePath = join(process.cwd(), publishDir, file);
+    const content = await readFile(filePath);
+    // Upload to _functions/ prefix so serve worker can find them
+    const r2Path = `_functions/${file}`;
+    const uploadUrl = `${API_URL}/push/upload?file=${encodeURIComponent(r2Path)}&token=${encodeURIComponent(deployToken)}`;
+
+    await fetch(uploadUrl, {
+      method: 'PUT',
+      body: content,
+      headers: { 'Content-Type': 'application/javascript' },
+    });
+  }
+
+  console.log(chalk.green(`  ${functionFiles.length} function(s) deployed`));
+}
+
+async function uploadSecrets(deployToken) {
+  const envPath = join(process.cwd(), '.env.itsalive');
+  if (!existsSync(envPath)) return;
+
+  const content = await readFile(envPath, 'utf-8');
+  const secrets = content.split('\n')
+    .filter(line => line.trim() && !line.startsWith('#'))
+    .map(line => {
+      const eqIndex = line.indexOf('=');
+      if (eqIndex === -1) return null;
+      return [line.slice(0, eqIndex).trim(), line.slice(eqIndex + 1).trim()];
+    })
+    .filter(entry => entry && entry[0] && entry[1]);
+
+  if (secrets.length === 0) return;
+
+  console.log(chalk.cyan(`\n  Uploading ${secrets.length} secret(s)...`));
+
+  for (const [key, value] of secrets) {
+    await fetch(`${API_URL}/secrets/${key}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ value, deploy_token: deployToken }),
+    });
+  }
+
+  console.log(chalk.green(`  ${secrets.length} secret(s) uploaded`));
 }
 
 async function writeItsaliveMd(domain, publishDir = '.') {

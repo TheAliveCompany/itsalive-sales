@@ -527,3 +527,28 @@ CREATE INDEX IF NOT EXISTS idx_reseller_referrals_reseller ON reseller_referrals
 CREATE INDEX IF NOT EXISTS idx_reseller_referrals_owner ON reseller_referrals(owner_id);
 CREATE INDEX IF NOT EXISTS idx_reseller_commissions_reseller ON reseller_commissions(reseller_id);
 CREATE INDEX IF NOT EXISTS idx_reseller_payouts_reseller ON reseller_payouts(reseller_id);
+
+-- App secrets (encrypted)
+CREATE TABLE IF NOT EXISTS app_secrets (
+  app_subdomain TEXT NOT NULL,
+  key TEXT NOT NULL,
+  encrypted_value TEXT NOT NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (app_subdomain, key)
+);
+
+-- Function execution logs
+CREATE TABLE IF NOT EXISTS function_logs (
+  id TEXT PRIMARY KEY,
+  app_subdomain TEXT NOT NULL,
+  path TEXT NOT NULL,
+  method TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  duration_ms INTEGER,
+  error_message TEXT,
+  user_id TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_function_logs_app ON function_logs(app_subdomain, created_at);

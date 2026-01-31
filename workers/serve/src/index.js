@@ -77,6 +77,13 @@ export default {
         });
       }
 
+      // Reseller dashboard
+      if (url.pathname === '/reseller' || url.pathname === '/reseller/') {
+        return new Response(resellerPage(), {
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+
       return new Response(landingPage(), {
         headers: { 'content-type': 'text/html' },
       });
@@ -566,7 +573,7 @@ export default {
     }
 
     // Handle preflight for all API proxy routes
-    if ((url.pathname.startsWith('/_auth') || url.pathname.startsWith('/_db') || url.pathname.startsWith('/_me') || url.pathname.startsWith('/_uploads') || url.pathname.startsWith('/_email') || url.pathname.startsWith('/_itsalive') || url.pathname.startsWith('/_ai')) && request.method === 'OPTIONS') {
+    if ((url.pathname.startsWith('/_auth') || url.pathname.startsWith('/_db') || url.pathname.startsWith('/_me') || url.pathname.startsWith('/_uploads') || url.pathname.startsWith('/_email') || url.pathname.startsWith('/_itsalive') || url.pathname.startsWith('/_ai') || url.pathname.startsWith('/api/')) && request.method === 'OPTIONS') {
       return new Response(null, {
         headers: {
           'Access-Control-Allow-Origin': `https://${host}`,
@@ -612,6 +619,38 @@ export default {
         status: apiResponse.status,
         headers: responseHeaders,
       });
+    }
+
+    // Proxy /api/* requests to API worker for serverless functions
+    if (url.pathname.startsWith('/api/')) {
+      const functionPath = url.pathname.slice(5); // Remove '/api/'
+      const apiUrl = new URL(`/functions/${functionPath}${url.search}`, 'https://api.itsalive.co');
+
+      const headers = new Headers(request.headers);
+      headers.delete('cookie');
+      headers.delete('host');
+      headers.set('X-Forwarded-Host', host);
+      headers.set('X-Subdomain', subdomain);
+
+      // Pass session token
+      const cookie = request.headers.get('cookie') || '';
+      const match = cookie.match(/itsalive_session=([^;]+)/);
+      if (match) headers.set('X-Session-Token', match[1]);
+
+      const apiRequest = new Request(apiUrl.toString(), {
+        method: request.method,
+        headers,
+        body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
+      });
+
+      const response = await env.API.fetch(apiRequest);
+
+      // Add CORS headers
+      const responseHeaders = new Headers(response.headers);
+      responseHeaders.set('Access-Control-Allow-Origin', `https://${host}`);
+      responseHeaders.set('Access-Control-Allow-Credentials', 'true');
+
+      return new Response(response.body, { status: response.status, headers: responseHeaders });
     }
 
     // Build path
@@ -3155,7 +3194,7 @@ function statsPage(subdomain) {
       const aiData = data.data || [];
 
       if (aiData.length === 0) {
-        container.innerHTML = '<div class="empty-state" style="grid-column:1/-1;"><h3>No AI usage this month</h3><p>AI credits and usage will appear here when your app uses the AI features.</p></div>';
+        container.innerHTML = '<div class="empty-state" style="grid-column:1/-1;"><h3>No AI usage this month</h3><p>Service Credits and usage will appear here when your app uses the AI features.</p></div>';
         return;
       }
 
@@ -4219,6 +4258,475 @@ function creditsPage() {
 </html>`;
 }
 
+function resellerPage() {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reseller Dashboard - itsalive.co</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0a0a0b;
+      color: #e0e0e0;
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 1rem 2rem;
+      border-bottom: 1px solid #1a1a1a;
+      background: #0d0d0d;
+    }
+    .logo {
+      font-size: 1.5rem;
+      font-weight: 800;
+      background: linear-gradient(135deg, #00d4ff 0%, #7b2dff 50%, #ff2d7b 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      text-decoration: none;
+    }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+    }
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 2rem;
+    }
+    .loading, .login-view, .not-reseller, .reseller-dashboard { display: none; }
+    .loading.show, .login-view.show, .not-reseller.show, .reseller-dashboard.show { display: block; }
+    .loading { text-align: center; padding: 4rem; color: #888; }
+    h1 { font-size: 2rem; margin-bottom: 0.5rem; }
+    .subtitle { color: #666; margin-bottom: 2rem; }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 1.5rem;
+      margin-bottom: 2rem;
+    }
+    .stat-card {
+      background: rgba(255,255,255,0.02);
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 12px;
+      padding: 1.5rem;
+    }
+    .stat-card h3 { color: #888; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.5rem; }
+    .stat-card .value { font-size: 2rem; font-weight: 700; color: #fff; }
+    .stat-card .value.money { color: #4ade80; }
+    .section { margin-bottom: 3rem; }
+    .section-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; }
+    .section-header h2 { font-size: 1.25rem; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.6rem 1.2rem;
+      background: linear-gradient(135deg, #00d4ff 0%, #7b2dff 100%);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn:hover { opacity: 0.9; }
+    .btn-secondary {
+      background: transparent;
+      border: 1px solid #333;
+    }
+    .btn-secondary:hover { border-color: #00d4ff; background: rgba(0,212,255,0.1); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th, td {
+      padding: 1rem;
+      text-align: left;
+      border-bottom: 1px solid #1a1a1a;
+    }
+    th { color: #888; font-weight: 500; font-size: 0.85rem; text-transform: uppercase; }
+    .code { font-family: 'SF Mono', Monaco, monospace; color: #00d4ff; background: rgba(0,212,255,0.1); padding: 0.25rem 0.5rem; border-radius: 4px; }
+    .badge { display: inline-block; padding: 0.2rem 0.5rem; border-radius: 4px; font-size: 0.75rem; font-weight: 600; }
+    .badge-active { background: #1a3a1a; color: #4ade80; }
+    .badge-disabled { background: #3a1a1a; color: #f87171; }
+    .modal-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.8); display: flex; align-items: center; justify-content: center; z-index: 1000; }
+    .modal { background: #111; border: 1px solid #222; border-radius: 16px; width: 100%; max-width: 500px; max-height: 90vh; overflow-y: auto; }
+    .modal-header { display: flex; justify-content: space-between; align-items: center; padding: 1.5rem; border-bottom: 1px solid #222; }
+    .modal-header h2 { font-size: 1.25rem; }
+    .modal-close { background: none; border: none; color: #666; font-size: 1.5rem; cursor: pointer; }
+    .modal-body { padding: 1.5rem; }
+    .form-group { margin-bottom: 1rem; }
+    .form-group label { display: block; margin-bottom: 0.5rem; color: #888; font-size: 0.9rem; }
+    .form-group input, .form-group select { width: 100%; padding: 0.75rem; background: #0a0a0a; border: 1px solid #222; border-radius: 6px; color: #fff; font-size: 1rem; }
+    .form-group select { cursor: pointer; }
+    .discount-options { display: flex; flex-direction: column; gap: 0.75rem; }
+    .discount-option { display: flex; align-items: center; gap: 0.75rem; padding: 1rem; background: #0a0a0a; border: 1px solid #222; border-radius: 8px; cursor: pointer; transition: border-color 0.2s; }
+    .discount-option:hover { border-color: #333; }
+    .discount-option.selected { border-color: #00d4ff; background: rgba(0,212,255,0.05); }
+    .discount-option input { display: none; }
+    .discount-option .radio { width: 20px; height: 20px; border: 2px solid #333; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+    .discount-option.selected .radio { border-color: #00d4ff; }
+    .discount-option.selected .radio::after { content: ''; width: 10px; height: 10px; background: #00d4ff; border-radius: 50%; }
+    .discount-info h4 { margin-bottom: 0.25rem; }
+    .discount-info p { color: #666; font-size: 0.85rem; }
+    .empty-state { text-align: center; padding: 3rem; color: #666; }
+    .login-form { max-width: 400px; margin: 4rem auto; padding: 2rem; background: #111; border: 1px solid #222; border-radius: 16px; }
+    .login-form h2 { margin-bottom: 1rem; }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <a href="/" class="logo">It's Alive!</a>
+    <div class="header-right" id="header-right">
+      <a href="/dashboard" class="btn btn-secondary">Dashboard</a>
+    </div>
+  </header>
+
+  <div class="container">
+    <div id="loading" class="loading show">Loading...</div>
+
+    <div id="login-view" class="login-view">
+      <div class="login-form">
+        <h2>Reseller Login</h2>
+        <p style="color:#888;margin-bottom:1.5rem;">Enter your email to access your reseller dashboard.</p>
+        <form id="login-form">
+          <div class="form-group">
+            <label>Email</label>
+            <input type="email" id="login-email" required placeholder="you@example.com">
+          </div>
+          <button type="submit" class="btn" style="width:100%;">Send Login Link</button>
+        </form>
+        <div id="login-message" style="margin-top:1rem;"></div>
+      </div>
+    </div>
+
+    <div id="not-reseller" class="not-reseller">
+      <h1>Become a Reseller</h1>
+      <p class="subtitle">Earn 20% commission on all sales from your referrals for 12 months</p>
+
+      <div class="stats-grid">
+        <div class="stat-card">
+          <h3>Commission Rate</h3>
+          <div class="value money">20%</div>
+        </div>
+        <div class="stat-card">
+          <h3>Tracking Period</h3>
+          <div class="value">12 months</div>
+        </div>
+        <div class="stat-card">
+          <h3>Min Payout</h3>
+          <div class="value">$50</div>
+        </div>
+      </div>
+
+      <div style="background:#111;border:1px solid #222;border-radius:12px;padding:2rem;margin-bottom:2rem;">
+        <h2 style="margin-bottom:1rem;">How It Works</h2>
+        <ol style="color:#888;margin-left:1.5rem;">
+          <li style="margin-bottom:0.75rem;">Sign up as a reseller with your PayPal email</li>
+          <li style="margin-bottom:0.75rem;">Generate unique coupon codes with your choice of discount</li>
+          <li style="margin-bottom:0.75rem;">Share codes with your audience</li>
+          <li style="margin-bottom:0.75rem;">Earn 20% of every payment for 12 months</li>
+          <li>Get paid monthly via PayPal</li>
+        </ol>
+      </div>
+
+      <div style="background:#111;border:1px solid #222;border-radius:12px;padding:2rem;">
+        <h2 style="margin-bottom:1rem;">Apply to Join</h2>
+        <form id="apply-form">
+          <div class="form-group">
+            <label>Company/Brand Name (optional)</label>
+            <input type="text" id="company-name" placeholder="Your company or brand">
+          </div>
+          <div class="form-group">
+            <label>PayPal Email for Payouts *</label>
+            <input type="email" id="payout-email" required placeholder="payouts@example.com">
+          </div>
+          <button type="submit" class="btn">Become a Reseller</button>
+        </form>
+        <div id="apply-message" style="margin-top:1rem;"></div>
+      </div>
+    </div>
+
+    <div id="reseller-dashboard" class="reseller-dashboard">
+      <h1>Reseller Dashboard</h1>
+      <p class="subtitle">Manage your codes and track your earnings</p>
+
+      <div class="stats-grid" id="stats-grid"></div>
+
+      <div class="section">
+        <div class="section-header">
+          <h2>Your Coupon Codes</h2>
+          <button class="btn" onclick="showCreateCodeModal()">+ Create Code</button>
+        </div>
+        <table id="codes-table">
+          <thead>
+            <tr><th>Code</th><th>Discount</th><th>Uses</th><th>Status</th><th>Created</th><th></th></tr>
+          </thead>
+          <tbody id="codes-body"></tbody>
+        </table>
+      </div>
+
+      <div class="section">
+        <div class="section-header">
+          <h2>Referrals</h2>
+        </div>
+        <table id="referrals-table">
+          <thead>
+            <tr><th>Site</th><th>Code Used</th><th>Customer</th><th>Total Paid</th><th>Your Commission</th><th>Tracking Ends</th></tr>
+          </thead>
+          <tbody id="referrals-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-container"></div>
+
+  <script>
+    const API = 'https://api.itsalive.co';
+    let currentReseller = null;
+
+    async function init() {
+      try {
+        const res = await fetch(API + '/owner/me', { credentials: 'include' });
+        document.getElementById('loading').classList.remove('show');
+
+        if (res.status === 401) {
+          document.getElementById('login-view').classList.add('show');
+          return;
+        }
+
+        const user = await res.json();
+        document.getElementById('header-right').innerHTML = \`
+          <span style="color:#888;">\${user.email}</span>
+          <a href="/dashboard" class="btn btn-secondary">Dashboard</a>
+          <button class="btn btn-secondary" onclick="logout()">Log Out</button>
+        \`;
+
+        // Check if user is a reseller
+        const resellerRes = await fetch(API + '/reseller/me', { credentials: 'include' });
+        if (resellerRes.status === 404) {
+          document.getElementById('not-reseller').classList.add('show');
+          document.getElementById('payout-email').value = user.email;
+          return;
+        }
+
+        const data = await resellerRes.json();
+        currentReseller = data.reseller;
+        document.getElementById('reseller-dashboard').classList.add('show');
+        loadDashboard();
+      } catch (e) {
+        document.getElementById('loading').textContent = 'Error: ' + e.message;
+      }
+    }
+
+    async function loadDashboard() {
+      // Stats
+      const stats = document.getElementById('stats-grid');
+      const pending = (currentReseller.pending_payout / 100).toFixed(2);
+      const totalEarned = (currentReseller.total_earned / 100).toFixed(2);
+      const totalPaid = (currentReseller.total_paid / 100).toFixed(2);
+      stats.innerHTML = \`
+        <div class="stat-card"><h3>Pending Payout</h3><div class="value money">$\${pending}</div></div>
+        <div class="stat-card"><h3>Total Earned</h3><div class="value money">$\${totalEarned}</div></div>
+        <div class="stat-card"><h3>Total Paid Out</h3><div class="value money">$\${totalPaid}</div></div>
+        <div class="stat-card"><h3>Active Codes</h3><div class="value">\${currentReseller.codes_count}</div></div>
+        <div class="stat-card"><h3>Referrals</h3><div class="value">\${currentReseller.referrals_count}</div></div>
+      \`;
+
+      // Load codes
+      const codesRes = await fetch(API + '/reseller/codes', { credentials: 'include' });
+      const codesData = await codesRes.json();
+      const codesBody = document.getElementById('codes-body');
+      if (!codesData.codes || codesData.codes.length === 0) {
+        codesBody.innerHTML = '<tr><td colspan="6" class="empty-state">No codes yet. Create your first code!</td></tr>';
+      } else {
+        const discountLabels = { free_1month: 'Free 1 Month', half_3months: '50% off 3 Months', discount_year: '20% off 1 Year' };
+        codesBody.innerHTML = codesData.codes.map(c => \`
+          <tr>
+            <td><span class="code">\${c.code}</span></td>
+            <td>\${discountLabels[c.discount_type] || c.discount_type}</td>
+            <td>\${c.uses_count}</td>
+            <td><span class="badge \${c.status === 'active' ? 'badge-active' : 'badge-disabled'}">\${c.status}</span></td>
+            <td>\${new Date(c.created_at).toLocaleDateString()}</td>
+            <td>\${c.status === 'active' ? '<button class="btn btn-secondary" onclick="disableCode(\\'' + c.code + '\\')">Disable</button>' : ''}</td>
+          </tr>
+        \`).join('');
+      }
+
+      // Load referrals
+      const refsRes = await fetch(API + '/reseller/referrals', { credentials: 'include' });
+      const refsData = await refsRes.json();
+      const refsBody = document.getElementById('referrals-body');
+      if (!refsData.referrals || refsData.referrals.length === 0) {
+        refsBody.innerHTML = '<tr><td colspan="6" class="empty-state">No referrals yet. Share your codes!</td></tr>';
+      } else {
+        refsBody.innerHTML = refsData.referrals.map(r => \`
+          <tr>
+            <td>\${r.app_subdomain}.itsalive.co</td>
+            <td><span class="code">\${r.reseller_code}</span></td>
+            <td>\${r.customer_email}</td>
+            <td>$\${(r.total_paid / 100).toFixed(2)}</td>
+            <td class="money">$\${(r.commission_earned / 100).toFixed(2)}</td>
+            <td>\${new Date(r.tracking_ends_at).toLocaleDateString()}</td>
+          </tr>
+        \`).join('');
+      }
+    }
+
+    function showCreateCodeModal() {
+      const container = document.getElementById('modal-container');
+      container.innerHTML = \`
+        <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+          <div class="modal">
+            <div class="modal-header">
+              <h2>Create Coupon Code</h2>
+              <button class="modal-close" onclick="closeModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+              <form id="create-code-form">
+                <div class="form-group">
+                  <label>Code Prefix (optional)</label>
+                  <input type="text" id="code-prefix" placeholder="e.g., MYCODE" maxlength="10" style="text-transform:uppercase;">
+                  <p style="color:#666;font-size:0.8rem;margin-top:0.5rem;">Leave blank for random code. Max 10 characters.</p>
+                </div>
+                <div class="form-group">
+                  <label>Discount Type *</label>
+                  <div class="discount-options">
+                    <label class="discount-option selected" onclick="selectDiscount(this, 'free_1month')">
+                      <input type="radio" name="discount_type" value="free_1month" checked>
+                      <span class="radio"></span>
+                      <div class="discount-info">
+                        <h4>Free for 1 Month</h4>
+                        <p>100% off the first month</p>
+                      </div>
+                    </label>
+                    <label class="discount-option" onclick="selectDiscount(this, 'half_3months')">
+                      <input type="radio" name="discount_type" value="half_3months">
+                      <span class="radio"></span>
+                      <div class="discount-info">
+                        <h4>50% off for 3 Months</h4>
+                        <p>Half price for the first 3 months</p>
+                      </div>
+                    </label>
+                    <label class="discount-option" onclick="selectDiscount(this, 'discount_year')">
+                      <input type="radio" name="discount_type" value="discount_year">
+                      <span class="radio"></span>
+                      <div class="discount-info">
+                        <h4>20% off for 1 Year</h4>
+                        <p>20% discount for the first 12 months</p>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+                <button type="submit" class="btn" style="width:100%;">Create Code</button>
+              </form>
+              <div id="create-code-message" style="margin-top:1rem;"></div>
+            </div>
+          </div>
+        </div>
+      \`;
+
+      document.getElementById('create-code-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const prefix = document.getElementById('code-prefix').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const discount_type = document.querySelector('input[name="discount_type"]:checked').value;
+        const msgEl = document.getElementById('create-code-message');
+        msgEl.innerHTML = '<span style="color:#888;">Creating...</span>';
+
+        const res = await fetch(API + '/reseller/codes', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prefix, discount_type })
+        });
+        const data = await res.json();
+
+        if (data.error) {
+          msgEl.innerHTML = '<span style="color:#f87171;">' + data.error + '</span>';
+        } else {
+          msgEl.innerHTML = '<span style="color:#4ade80;">Code created: <span class="code">' + data.code + '</span></span>';
+          setTimeout(() => { closeModal(); loadDashboard(); }, 1500);
+        }
+      };
+    }
+
+    function selectDiscount(el, value) {
+      document.querySelectorAll('.discount-option').forEach(o => o.classList.remove('selected'));
+      el.classList.add('selected');
+      el.querySelector('input').checked = true;
+    }
+
+    async function disableCode(code) {
+      if (!confirm('Disable this code? It can no longer be used.')) return;
+      await fetch(API + '/reseller/codes/' + code, { method: 'DELETE', credentials: 'include' });
+      loadDashboard();
+    }
+
+    function closeModal() {
+      document.getElementById('modal-container').innerHTML = '';
+    }
+
+    document.getElementById('login-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('login-email').value;
+      const msgEl = document.getElementById('login-message');
+      msgEl.innerHTML = '<span style="color:#888;">Sending...</span>';
+
+      const res = await fetch(API + '/owner/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json();
+      if (data.error) {
+        msgEl.innerHTML = '<span style="color:#f87171;">' + data.error + '</span>';
+      } else {
+        msgEl.innerHTML = '<span style="color:#4ade80;">Check your email for a login link!</span>';
+      }
+    };
+
+    document.getElementById('apply-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const company_name = document.getElementById('company-name').value;
+      const payout_email = document.getElementById('payout-email').value;
+      const msgEl = document.getElementById('apply-message');
+      msgEl.innerHTML = '<span style="color:#888;">Submitting...</span>';
+
+      const res = await fetch(API + '/reseller/apply', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ company_name, payout_email })
+      });
+      const data = await res.json();
+      if (data.error) {
+        msgEl.innerHTML = '<span style="color:#f87171;">' + data.error + '</span>';
+      } else {
+        msgEl.innerHTML = '<span style="color:#4ade80;">Welcome! Redirecting...</span>';
+        setTimeout(() => location.reload(), 1000);
+      }
+    };
+
+    async function logout() {
+      await fetch(API + '/owner/logout', { method: 'POST', credentials: 'include' });
+      location.reload();
+    }
+
+    init();
+  </script>
+</body>
+</html>`;
+}
+
 function landingPage() {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -4769,26 +5277,6 @@ function landingPage() {
       color: #00d4ff;
     }
 
-    /* Social Proof */
-    .social-proof {
-      text-align: center;
-      padding: 2rem;
-      background: rgba(0, 212, 255, 0.03);
-      border-top: 1px solid rgba(0, 212, 255, 0.1);
-      border-bottom: 1px solid rgba(0, 212, 255, 0.1);
-    }
-    .social-proof .counter {
-      font-size: 2rem;
-      font-weight: 800;
-      background: linear-gradient(135deg, #00d4ff 0%, #7b2dff 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-    .social-proof p {
-      color: #888;
-      font-size: 1.1rem;
-    }
-
     /* Showcase */
     .showcase {
       padding: 5rem 2rem;
@@ -4870,21 +5358,38 @@ function landingPage() {
       display: flex;
       justify-content: center;
       align-items: center;
-      gap: 2.5rem;
+      gap: 3rem;
       flex-wrap: wrap;
-      opacity: 0.6;
     }
     .badge-item {
-      color: #888;
-      font-size: 0.95rem;
-      font-weight: 500;
       display: flex;
       align-items: center;
       gap: 0.5rem;
+      color: #666;
+      font-size: 0.9rem;
+      font-weight: 500;
+      opacity: 0.7;
+      transition: opacity 0.2s;
     }
+    .badge-item:hover {
+      opacity: 1;
+    }
+    .badge-item svg {
+      width: 24px;
+      height: 24px;
+    }
+
+    /* Push nav below banner and add body padding */
+    nav { top: 42px !important; }
+    body { padding-top: 42px; }
 
     /* Launch Banner */
     .launch-banner {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 101;
       background: linear-gradient(90deg, #7b2dff 0%, #00d4ff 50%, #ff2d7b 100%);
       color: #fff;
       text-align: center;
@@ -4913,6 +5418,7 @@ function landingPage() {
   <nav>
     <a href="/" class="nav-logo">itsalive.co</a>
     <div class="nav-links">
+      <a href="#pricing">Pricing</a>
       <a href="#how-it-works">How it Works</a>
       <a href="#guides">Guides</a>
       <a href="#support">Support</a>
@@ -5016,20 +5522,6 @@ function landingPage() {
     </div>
   </section>
 
-  <section class="social-proof">
-    <div class="counter">
-      <span class="counter-number" id="sites-count">--</span>
-      <span class="counter-label">sites launched this week</span>
-    </div>
-    <script>
-      fetch('https://api.itsalive.co/stats/public').then(r => r.json()).then(data => {
-        document.getElementById('sites-count').textContent = data.sitesThisWeek || '10+';
-      }).catch(() => {
-        document.getElementById('sites-count').textContent = '10+';
-      });
-    </script>
-  </section>
-
   <section class="showcase">
     <div class="showcase-browser">
       <div class="browser-header">
@@ -5042,7 +5534,7 @@ function landingPage() {
     </div>
     <div class="showcase-info">
       <h3>Built with itsalive.co</h3>
-      <p>A fully functional restaurant finder with auth, database, and AI-powered search. Deployed in seconds.</p>
+      <p>Probably the best recipe manager in the world. Built in three hours with Claude Code and itsalive.</p>
       <a href="https://eat.itsalive.co" target="_blank" class="showcase-link">
         Visit Site
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -5057,12 +5549,30 @@ function landingPage() {
   <section class="trust-badges">
     <p>Powered by</p>
     <div class="badges">
-      <span class="badge-item">☁️ Cloudflare</span>
-      <span class="badge-item">💳 Stripe</span>
-      <span class="badge-item">🤖 OpenAI</span>
-      <span class="badge-item">🧠 Anthropic</span>
-      <span class="badge-item">✨ Gemini</span>
-      <span class="badge-item">📧 Resend</span>
+      <span class="badge-item">
+        <svg viewBox="0 0 64 64" fill="currentColor"><path d="M32.1 13.2c-6.4 0-10.4 3-12.1 9 2.4-3 5.2-4.1 8.4-3.4 1.8.4 3.1 1.8 4.5 3.2 2.3 2.4 5 5.2 10.9 5.2 6.4 0 10.4-3 12.1-9-2.4 3-5.2 4.1-8.4 3.4-1.8-.4-3.1-1.8-4.5-3.2-2.3-2.4-5-5.2-10.9-5.2zm-12.2 13.6c-6.4 0-10.4 3-12.1 9 2.4-3 5.2-4.1 8.4-3.4 1.8.4 3.1 1.8 4.5 3.2 2.3 2.4 5 5.2 10.9 5.2 6.4 0 10.4-3 12.1-9-2.4 3-5.2 4.1-8.4 3.4-1.8-.4-3.1-1.8-4.5-3.2-2.3-2.4-5-5.2-10.9-5.2z"/></svg>
+        Cloudflare
+      </span>
+      <span class="badge-item">
+        <svg viewBox="0 0 64 64" fill="currentColor"><path d="M32 6C17.6 6 6 17.6 6 32s11.6 26 26 26 26-11.6 26-26S46.4 6 32 6zm12.4 35.8c-.8 1.7-2.3 2.8-4.1 3.2-2.3.5-4.8-.3-6.3-2.1l-2-2.4-2 2.4c-1.5 1.8-4 2.6-6.3 2.1-1.8-.4-3.3-1.5-4.1-3.2-.8-1.7-.8-3.7 0-5.4l8-17.6c.7-1.5 2.2-2.5 3.9-2.5h1c1.7 0 3.2 1 3.9 2.5l8 17.6c.8 1.7.8 3.7 0 5.4z"/></svg>
+        Stripe
+      </span>
+      <span class="badge-item">
+        <svg viewBox="0 0 64 64" fill="currentColor"><path d="M32 8c-13.3 0-24 10.7-24 24s10.7 24 24 24 24-10.7 24-24S45.3 8 32 8zm0 42c-9.9 0-18-8.1-18-18s8.1-18 18-18 18 8.1 18 18-8.1 18-18 18zm0-30c-6.6 0-12 5.4-12 12s5.4 12 12 12 12-5.4 12-12-5.4-12-12-12z"/></svg>
+        OpenAI
+      </span>
+      <span class="badge-item">
+        <svg viewBox="0 0 64 64" fill="currentColor"><path d="M32 8L8 20v24l24 12 24-12V20L32 8zm0 6.5L48.5 22 32 29.5 15.5 22 32 14.5zM14 26.2l16 8v17.6l-16-8V26.2zm20 25.6V34.2l16-8v17.6l-16 8z"/></svg>
+        Anthropic
+      </span>
+      <span class="badge-item">
+        <svg viewBox="0 0 64 64" fill="currentColor"><path d="M32 8C18.7 8 8 18.7 8 32s10.7 24 24 24 24-10.7 24-24S45.3 8 32 8zm-6.4 34.9l-8.5-8.5 2.8-2.8 5.7 5.7 12.5-12.5 2.8 2.8-15.3 15.3z"/></svg>
+        Google
+      </span>
+      <span class="badge-item">
+        <svg viewBox="0 0 64 64" fill="currentColor"><path d="M8 16v32h48V16H8zm44 4L32 34 12 20h40zm-40 24V24.5l20 14 20-14V44H12z"/></svg>
+        Resend
+      </span>
     </div>
   </section>
 
@@ -5113,7 +5623,7 @@ function landingPage() {
     </div>
   </section>
 
-  <section class="pricing">
+  <section class="pricing" id="pricing">
     <h2>Simple Pricing</h2>
     <p class="subtitle">Start free, upgrade when you need more</p>
     <div class="pricing-grid">
@@ -5126,7 +5636,7 @@ function landingPage() {
           <li>Auth, database, hosting</li>
           <li>Basic analytics</li>
           <li>100 emails/day</li>
-          <li>AI: pay per use <a href="/docs/credits" style="color:#00d4ff;font-size:0.85em;">(What are credits?)</a></li>
+          <li>2,500 Service Credits <a href="/guides/credits/" title="What are credits?" style="color:#00d4ff;text-decoration:none;">&#9432;</a></li>
           <li>10,000 visitors/month</li>
         </ul>
         <button class="plan-cta secondary" onclick="navigator.clipboard.writeText('npx itsalive-co')">Get Started Free</button>
@@ -5140,7 +5650,7 @@ function landingPage() {
           <li>Staging environment</li>
           <li>Full analytics dashboard</li>
           <li>1,000 emails/day</li>
-          <li>AI: pay per use <a href="/docs/credits" style="color:#00d4ff;font-size:0.85em;">(What are credits?)</a></li>
+          <li>20,000 Service Credits/year <a href="/guides/credits/" title="What are credits?" style="color:#00d4ff;text-decoration:none;">&#9432;</a></li>
           <li>100,000 visitors/month</li>
           <li>Priority support</li>
         </ul>

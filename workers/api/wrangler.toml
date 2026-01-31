@@ -34,6 +34,7 @@ dataset = "itsalive-analytics"
 crons = ["* * * * *"]  # Every minute
 
 # Required secrets (add with: wrangler secret put SECRET_NAME):
+# - SECRETS_MASTER_KEY: Master key for encrypting app secrets (used by serverless functions)
 # - CLOUDFLARE_API_TOKEN: API token with Zone:Edit, DNS:Edit, Workers Routes:Edit permissions
 # - CLOUDFLARE_ZONE_ID: Zone ID for itsalive.co
 # - CLOUDFLARE_ACCOUNT_ID: Account ID for creating new zones
