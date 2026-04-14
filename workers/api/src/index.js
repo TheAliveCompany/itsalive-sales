@@ -4199,7 +4199,7 @@ router.post('/check-subdomain', async (request, env) => {
 
 // POST /deploy/init - Start deployment, send verification email
 router.post('/deploy/init', async (request, env) => {
-  const { subdomain, email, files } = await request.json();
+  const { subdomain, email: rawEmail, files, owner_token } = await request.json();
 
   // Validate subdomain format
   if (!/^[a-z0-9-]+$/.test(subdomain) || subdomain.length < 3 || subdomain.length > 30) {
@@ -4217,57 +4217,97 @@ router.post('/deploy/init', async (request, env) => {
     return { error: 'This subdomain is reserved for staging environments.' };
   }
 
+  // Check for valid owner token (install-level auth - skips email verification)
+  let preVerified = false;
+  let email = rawEmail;
+  let preVerifiedOwnerId = null;
+
+  if (owner_token) {
+    const tokenRow = await withD1Retry(() =>
+      env.DB.prepare(
+        'SELECT token, owner_id, email FROM owner_tokens WHERE token = ?'
+      ).bind(owner_token).first()
+    );
+
+    if (tokenRow) {
+      preVerified = true;
+      email = tokenRow.email;
+      preVerifiedOwnerId = tokenRow.owner_id;
+    }
+  }
+
   // Check if subdomain is taken by someone else
-  const existingApp = await env.DB.prepare(
-    'SELECT owner_id FROM apps WHERE subdomain = ?'
-  ).bind(subdomain).first();
+  const existingApp = await withD1Retry(() =>
+    env.DB.prepare(
+      'SELECT owner_id FROM apps WHERE subdomain = ?'
+    ).bind(subdomain).first()
+  );
 
   if (existingApp) {
-    const owner = await env.DB.prepare(
-      'SELECT email FROM owners WHERE id = ?'
-    ).bind(existingApp.owner_id).first();
+    const owner = await withD1Retry(() =>
+      env.DB.prepare(
+        'SELECT email FROM owners WHERE id = ?'
+      ).bind(existingApp.owner_id).first()
+    );
 
     if (owner && owner.email !== email) {
       return { error: 'This subdomain is already taken.' };
     }
   }
 
-  // Create pending deployment
+  // Create pending deployment (token=null means pre-verified, no email click needed)
   const deployId = generateId();
-  const token = generateToken();
-  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString(); // 30 min
+  const token = preVerified ? null : generateToken();
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(); // 24 hours
 
-  await env.DB.prepare(
-    'INSERT INTO pending_deploys (id, subdomain, email, token, files_manifest, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).bind(deployId, subdomain, email, token, JSON.stringify(files), expiresAt).run();
+  // Batch the writes: create app if pre-verified + insert pending deploy
+  const batchStatements = [
+    env.DB.prepare(
+      'INSERT INTO pending_deploys (id, subdomain, email, token, files_manifest, expires_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).bind(deployId, subdomain, email, token, JSON.stringify(files), expiresAt),
+  ];
 
-  // Send verification email
-  const verifyUrl = `https://api.itsalive.co/verify?token=${token}`;
-  await sendEmail(
-    env,
-    email,
-    `Verify your deployment to ${subdomain}.itsalive.co`,
-    emailTemplate({
-      buttonText: 'Verify & Deploy',
-      buttonUrl: verifyUrl,
-      footer: 'This link expires in 30 minutes.',
-      branding: {
-        appName: `${subdomain}.itsalive.co`,
-        tagline: 'Click below to verify your deployment',
-      },
-    })
-  );
+  if (preVerified && preVerifiedOwnerId && !existingApp) {
+    batchStatements.push(
+      env.DB.prepare(
+        'INSERT OR IGNORE INTO apps (subdomain, owner_id) VALUES (?, ?)'
+      ).bind(subdomain, preVerifiedOwnerId)
+    );
+  }
 
-  return { deploy_id: deployId };
+  await withD1Retry(() => env.DB.batch(batchStatements));
+
+  if (!preVerified) {
+    // Send verification email
+    const verifyUrl = `https://api.itsalive.co/verify?token=${token}`;
+    await sendEmail(
+      env,
+      email,
+      `Verify your deployment to ${subdomain}.itsalive.co`,
+      emailTemplate({
+        buttonText: 'Verify & Deploy',
+        buttonUrl: verifyUrl,
+        footer: 'This link expires in 24 hours.',
+        branding: {
+          appName: `${subdomain}.itsalive.co`,
+          tagline: 'Click below to verify your deployment',
+        },
+      })
+    );
+  }
+
+  return { deploy_id: deployId, pre_verified: preVerified };
 });
 
 // GET /deploy/:id/status - Poll for verification status
 router.get('/deploy/:id/status', async (request, env) => {
   const { id } = request.params;
 
-  const pending = await env.DB.prepare(
-    'SELECT * FROM pending_deploys WHERE id = ?'
-  ).bind(id).first();
+  const pending = await withD1Retry(() =>
+    env.DB.prepare(
+      'SELECT * FROM pending_deploys WHERE id = ?'
+    ).bind(id).first()
+  );
 
   if (!pending) {
     return { error: 'Deployment not found' };
@@ -4301,7 +4341,7 @@ router.get('/preview/email/deploy', async (request, env) => {
   return new Response(emailTemplate({
     buttonText: 'Verify & Deploy',
     buttonUrl: 'https://api.itsalive.co/verify?token=example',
-    footer: 'This link expires in 30 minutes.',
+    footer: 'This link expires in 24 hours.',
     branding: {
       appName: 'my-awesome-app.itsalive.co',
       tagline: 'Click below to verify your deployment',
@@ -4563,9 +4603,11 @@ router.get('/verify', async (request, env) => {
     }), { status: 400, headers: { 'content-type': 'text/html' } });
   }
 
-  const pending = await env.DB.prepare(
-    'SELECT * FROM pending_deploys WHERE token = ? AND expires_at > datetime("now")'
-  ).bind(token).first();
+  const pending = await withD1Retry(() =>
+    env.DB.prepare(
+      'SELECT * FROM pending_deploys WHERE token = ? AND expires_at > datetime("now")'
+    ).bind(token).first()
+  );
 
   if (!pending) {
     return new Response(errorPage({
@@ -4575,35 +4617,42 @@ router.get('/verify', async (request, env) => {
     }), { status: 400, headers: { 'content-type': 'text/html' } });
   }
 
-  // Mark as verified by clearing the token
-  await env.DB.prepare(
-    'UPDATE pending_deploys SET token = NULL WHERE id = ?'
-  ).bind(pending.id).run();
-
   // Create or get owner
-  let owner = await env.DB.prepare(
-    'SELECT id FROM owners WHERE email = ?'
-  ).bind(pending.email).first();
+  let owner = await withD1Retry(() =>
+    env.DB.prepare(
+      'SELECT id FROM owners WHERE email = ?'
+    ).bind(pending.email).first()
+  );
+
+  // Batch all writes: mark verified, create owner/app if needed
+  const batchStatements = [
+    env.DB.prepare(
+      'UPDATE pending_deploys SET token = NULL WHERE id = ?'
+    ).bind(pending.id),
+  ];
 
   if (!owner) {
     const ownerId = generateId();
-    await env.DB.prepare(
-      'INSERT INTO owners (id, email) VALUES (?, ?)'
-    ).bind(ownerId, pending.email).run();
     owner = { id: ownerId };
 
-    // Give new owners 2500 free credits
     const FREE_CREDITS = 2500;
-    await env.DB.prepare(`
-      INSERT INTO owner_credits (owner_id, balance, lifetime_purchased)
-      VALUES (?, ?, ?)
-    `).bind(ownerId, FREE_CREDITS, FREE_CREDITS).run();
+    batchStatements.push(
+      env.DB.prepare(
+        'INSERT INTO owners (id, email) VALUES (?, ?)'
+      ).bind(ownerId, pending.email),
+      env.DB.prepare(
+        'INSERT INTO owner_credits (owner_id, balance, lifetime_purchased) VALUES (?, ?, ?)'
+      ).bind(ownerId, FREE_CREDITS, FREE_CREDITS)
+    );
   }
 
-  // Create app if it doesn't exist (preserve existing custom_domain, etc.)
-  await env.DB.prepare(
-    'INSERT OR IGNORE INTO apps (subdomain, owner_id) VALUES (?, ?)'
-  ).bind(pending.subdomain, owner.id).run();
+  batchStatements.push(
+    env.DB.prepare(
+      'INSERT OR IGNORE INTO apps (subdomain, owner_id) VALUES (?, ?)'
+    ).bind(pending.subdomain, owner.id)
+  );
+
+  await withD1Retry(() => env.DB.batch(batchStatements));
 
   return new Response(`
 <!DOCTYPE html>
@@ -4689,9 +4738,11 @@ router.get('/verify', async (request, env) => {
 router.post('/deploy/:id/upload-urls', async (request, env) => {
   const { id } = request.params;
 
-  const pending = await env.DB.prepare(
-    'SELECT * FROM pending_deploys WHERE id = ? AND token IS NULL'
-  ).bind(id).first();
+  const pending = await withD1Retry(() =>
+    env.DB.prepare(
+      'SELECT * FROM pending_deploys WHERE id = ? AND token IS NULL'
+    ).bind(id).first()
+  );
 
   if (!pending) {
     return { error: 'Deployment not found or not verified' };
@@ -4720,9 +4771,11 @@ router.put('/deploy/:id/upload', async (request, env) => {
   const url = new URL(request.url);
   const file = url.searchParams.get('file');
 
-  const pending = await env.DB.prepare(
-    'SELECT * FROM pending_deploys WHERE id = ? AND token IS NULL'
-  ).bind(id).first();
+  const pending = await withD1Retry(() =>
+    env.DB.prepare(
+      'SELECT * FROM pending_deploys WHERE id = ? AND token IS NULL'
+    ).bind(id).first()
+  );
 
   if (!pending) {
     return { error: 'Deployment not found or not verified' };
@@ -4738,9 +4791,11 @@ router.put('/deploy/:id/upload', async (request, env) => {
 router.post('/deploy/:id/finalize', async (request, env) => {
   const { id } = request.params;
 
-  const pending = await env.DB.prepare(
-    'SELECT * FROM pending_deploys WHERE id = ? AND token IS NULL'
-  ).bind(id).first();
+  const pending = await withD1Retry(() =>
+    env.DB.prepare(
+      'SELECT * FROM pending_deploys WHERE id = ? AND token IS NULL'
+    ).bind(id).first()
+  );
 
   if (!pending) {
     return { error: 'Deployment not found or not verified' };
@@ -4748,14 +4803,50 @@ router.post('/deploy/:id/finalize', async (request, env) => {
 
   // Create deploy token for future deploys
   const deployToken = generateToken();
-  await env.DB.prepare(
-    'INSERT OR REPLACE INTO deploy_tokens (token, subdomain, email) VALUES (?, ?, ?)'
-  ).bind(deployToken, pending.subdomain, pending.email).run();
 
-  // Clean up pending deployment
-  await env.DB.prepare(
-    'DELETE FROM pending_deploys WHERE id = ?'
-  ).bind(id).run();
+  // Look up or create owner for owner token generation
+  let owner = await withD1Retry(() =>
+    env.DB.prepare(
+      'SELECT id FROM owners WHERE email = ?'
+    ).bind(pending.email).first()
+  );
+
+  // Batch all writes together to reduce D1 round-trips
+  const ownerToken = generateToken();
+  const batchStatements = [
+    env.DB.prepare(
+      'INSERT OR REPLACE INTO deploy_tokens (token, subdomain, email) VALUES (?, ?, ?)'
+    ).bind(deployToken, pending.subdomain, pending.email),
+    env.DB.prepare(
+      'DELETE FROM pending_deploys WHERE id = ?'
+    ).bind(id),
+    // Clean up any other expired pending deploys while we're at it
+    env.DB.prepare(
+      'DELETE FROM pending_deploys WHERE expires_at < datetime("now") LIMIT 100'
+    ),
+  ];
+
+  if (!owner) {
+    const ownerId = generateId();
+    owner = { id: ownerId };
+    const FREE_CREDITS = 2500;
+    batchStatements.push(
+      env.DB.prepare(
+        'INSERT INTO owners (id, email) VALUES (?, ?)'
+      ).bind(ownerId, pending.email),
+      env.DB.prepare(
+        'INSERT INTO owner_credits (owner_id, balance, lifetime_purchased) VALUES (?, ?, ?)'
+      ).bind(ownerId, FREE_CREDITS, FREE_CREDITS)
+    );
+  }
+
+  batchStatements.push(
+    env.DB.prepare(
+      'INSERT INTO owner_tokens (token, owner_id, email) VALUES (?, ?, ?)'
+    ).bind(ownerToken, owner.id, pending.email)
+  );
+
+  await withD1Retry(() => env.DB.batch(batchStatements));
 
   // Notify about new site launch (internal)
   const filesManifest = pending.files_manifest ? JSON.parse(pending.files_manifest) : [];
@@ -4832,6 +4923,7 @@ router.post('/deploy/:id/finalize', async (request, env) => {
     success: true,
     url: `https://${pending.subdomain}.itsalive.co`,
     deployToken,
+    ownerToken,
     subdomain: pending.subdomain,
     email: pending.email,
   };
