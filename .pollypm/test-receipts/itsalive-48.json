@@ -1,0 +1,4 @@
+{
+  "passed": true,
+  "details": "npm run smoke: 24/24 PASS. Covers one API route (POST /check-subdomain, three cases: available/reserved/taken with seeded owner+app rows), one serve route (GET / on smoke.itsalive.co backed by fixture R2, including analytics emission), one mocked CLI deploy path (runFirstDeploy in cli/src/deploy.js exercising init → status poll → upload → finalize with stub fetch and readFile), schema drift inventory (reports/schema-drift.md: 40 referenced vs 12 defined, 28 missing-from-schema), and static wrangler deploy hygiene checks on both workers (staging env, version stamping, rollback notes, size/CPU headroom, deploy-hygiene runbook reference). Bindings (D1 via better-sqlite3 in-memory, R2/KV/Analytics in-memory) are isolated per case. workers/api/src/index.js and workers/serve/src/index.js are byte-identical to base; net line count unchanged."
+}

@@ -1,5 +1,13 @@
 {
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "smoke": "node tests/route-smoke.mjs",
+    "drift": "node tests/schema-drift.mjs",
+    "test": "node tests/route-smoke.mjs"
+  },
   "devDependencies": {
+    "better-sqlite3": "^12.10.0",
     "sharp": "^0.34.5"
   }
 }

@@ -1,0 +1,178 @@
+{
+  "started_at": "2026-05-18T19:27:54.640Z",
+  "passed": true,
+  "total": 24,
+  "passed_count": 24,
+  "failed_count": 0,
+  "error": null,
+  "cases": [
+    {
+      "name": "api POST /check-subdomain (available)",
+      "expect": "200 {available:true}",
+      "actual": "200 {\"available\":true}",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "api POST /check-subdomain (reserved)",
+      "expect": "200 {available:false, reason:'reserved'}",
+      "actual": "200 {\"available\":false,\"reason\":\"reserved\"}",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "api POST /check-subdomain (taken)",
+      "expect": "200 {available:false, reason:'taken'}",
+      "actual": "200 {\"available\":false,\"reason\":\"taken\"}",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "serve GET smoke.itsalive.co/",
+      "expect": "200 text/html containing 'hello smoke'",
+      "actual": "200 text/html body=55b",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "serve analytics emitted",
+      "expect": "1 datapoint for subdomain=smoke",
+      "actual": "1 datapoint(s)",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "cli runFirstDeploy(smoke, [index.html, app.js])",
+      "expect": "POST /deploy/init → GET /deploy/d-test/status → GET /deploy/d-test/status → PUT /deploy/d-test/upload?file=index.html → PUT /deploy/d-test/upload?file=app.js → POST /deploy/d-test/finalize",
+      "actual": "POST /deploy/init → GET /deploy/d-test/status → GET /deploy/d-test/status → PUT /deploy/d-test/upload?file=index.html → PUT /deploy/d-test/upload?file=app.js → POST /deploy/d-test/finalize",
+      "passed": true,
+      "detail": "subdomain=smoke deployToken=tok-smoke uploaded=2"
+    },
+    {
+      "name": "schema drift inventory",
+      "expect": "report generated; ≥1 defined table",
+      "actual": "40 referenced / 12 defined / 28 missing-from-schema",
+      "passed": true,
+      "detail": "report: reports/schema-drift.md"
+    },
+    {
+      "name": "workers/api/wrangler.toml: has [env.staging]",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/api/wrangler.toml: staging name suffix",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/api/wrangler.toml: production routes set",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/api/wrangler.toml: staging routes set",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/api/wrangler.toml: references deploy-hygiene",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/api/wrangler.toml: DEPLOY_SHA documented",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/api/wrangler.toml: rollback documented",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/api/wrangler.toml: size/CPU note",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/serve/wrangler.toml: has [env.staging]",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/serve/wrangler.toml: staging name suffix",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/serve/wrangler.toml: production routes set",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/serve/wrangler.toml: staging routes set",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/serve/wrangler.toml: references deploy-hygiene",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/serve/wrangler.toml: DEPLOY_SHA documented",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/serve/wrangler.toml: rollback documented",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "workers/serve/wrangler.toml: size/CPU note",
+      "expect": "present",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "docs/runbooks/d1-backup.md",
+      "expect": "covers export, R2 upload, restore",
+      "actual": "present",
+      "passed": true,
+      "detail": ""
+    }
+  ]
+}
