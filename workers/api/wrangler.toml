@@ -49,12 +49,23 @@ crons = ["* * * * *"]  # Every minute
 # Routes use *-stg.itsalive.co — the /check-subdomain endpoint reserves the
 # -stg suffix so staging hostnames cannot collide with user apps.
 #
-# Bindings here are placeholders. Replace the database_id / namespace ids
-# with real staging resources before the first staging deploy:
+# D1 and KV bindings are intentionally NOT declared in this committed
+# config: their ids would have to be placeholders, and a placeholder id
+# is a footgun (wrangler will happily deploy against it, then fail at
+# request time on a real bucket/db lookup). Provision real staging
+# resources and add the binding blocks via a gitignored local override
+# before the first staging deploy:
+#
 #   npx wrangler d1 create itsalive-db-staging
 #   npx wrangler kv namespace create RATE_LIMITS_STG
 #   npx wrangler kv namespace create EMAIL_TOKENS_STG
 #   npx wrangler r2 bucket create itsalive-sites-staging
+#
+# Then append the real bindings to wrangler.toml in a local-only commit
+# (or a sibling wrangler.staging.local.toml referenced from CI). Until
+# that lands, wrangler deploy --env staging will fail loudly because the
+# DB binding is missing — which is the desired behaviour. See
+# docs/runbooks/deploy-hygiene.md → "What blocks a deploy".
 # ---------------------------------------------------------------------------
 [env.staging]
 name = "itsalive-api-staging"
@@ -69,19 +80,6 @@ DEPLOY_ENV = "staging"
 [[env.staging.r2_buckets]]
 binding = "SITES"
 bucket_name = "itsalive-sites-staging"
-
-[[env.staging.d1_databases]]
-binding = "DB"
-database_name = "itsalive-db-staging"
-database_id = "00000000-0000-0000-0000-000000000000"  # replace before first deploy
-
-[[env.staging.kv_namespaces]]
-binding = "RATE_LIMITS"
-id = "0000000000000000000000000000000000"  # replace
-
-[[env.staging.kv_namespaces]]
-binding = "EMAIL_TOKENS"
-id = "0000000000000000000000000000000000"  # replace
 
 [[env.staging.analytics_engine_datasets]]
 binding = "ANALYTICS"

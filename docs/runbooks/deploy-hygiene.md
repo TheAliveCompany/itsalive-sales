@@ -125,5 +125,46 @@ to production.
 - `git status --short` is non-empty (commit or stash first).
 - A schema migration was applied to production D1 without a fresh
   `_backups/d1/itsalive-db-*.sql` (see `d1-backup.md`).
-- The deploy targets `--env staging` placeholder bindings that have not yet
-  been replaced with real ids.
+- The deploy targets `--env staging` but the local D1/KV binding override
+  has not been added yet (see below). The committed `wrangler.toml`
+  deliberately omits D1/KV binding blocks for staging — `wrangler deploy
+  --env staging` will fail at startup with a missing-binding error, which
+  is the expected fail-loud behaviour.
+
+## Adding the staging D1/KV bindings (one-time setup)
+
+Placeholder ids are never committed (a placeholder is a footgun — wrangler
+will accept it and fail at request time on a real-resource lookup).
+Instead, provision real staging resources and append the binding blocks
+to a gitignored local override before the first staging deploy:
+
+```bash
+# 1. Provision real staging resources.
+npx wrangler d1 create itsalive-db-staging
+npx wrangler kv namespace create RATE_LIMITS_STG
+npx wrangler kv namespace create EMAIL_TOKENS_STG
+npx wrangler r2 bucket create itsalive-sites-staging
+
+# 2. Append the returned ids into wrangler.toml under [env.staging] in a
+#    local-only commit (or a sibling wrangler.staging.local.toml that CI
+#    concatenates before `wrangler deploy --env staging`). Required blocks
+#    for the API worker:
+#
+#      [[env.staging.d1_databases]]
+#      binding = "DB"
+#      database_name = "itsalive-db-staging"
+#      database_id = "<real id>"
+#
+#      [[env.staging.kv_namespaces]]
+#      binding = "RATE_LIMITS"
+#      id = "<real id>"
+#
+#      [[env.staging.kv_namespaces]]
+#      binding = "EMAIL_TOKENS"
+#      id = "<real id>"
+#
+#    For the serve worker: the D1 + EMAIL_TOKENS KV blocks, same shape.
+```
+
+Until step 2 lands, `wrangler deploy --env staging` will fail loudly —
+which is the desired safety property.

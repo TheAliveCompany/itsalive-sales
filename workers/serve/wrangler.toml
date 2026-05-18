@@ -46,8 +46,11 @@ dataset = "itsalive-analytics"
 # /check-subdomain so no real user app can collide with this pattern.
 # Service binding points at the staging API worker.
 #
-# Bindings here are placeholders. Replace ids with real staging resources
-# before the first staging deploy.
+# D1 and KV bindings are intentionally NOT declared in this committed
+# config (placeholder ids would deploy against a non-existent resource
+# and fail at request time). Provision real staging resources and add
+# the binding blocks via a gitignored local override before the first
+# staging deploy — see docs/runbooks/deploy-hygiene.md.
 # ---------------------------------------------------------------------------
 [env.staging]
 name = "itsalive-serve-staging"
@@ -63,15 +66,6 @@ DEPLOY_ENV = "staging"
 [[env.staging.r2_buckets]]
 binding = "SITES"
 bucket_name = "itsalive-sites-staging"
-
-[[env.staging.d1_databases]]
-binding = "DB"
-database_name = "itsalive-db-staging"
-database_id = "00000000-0000-0000-0000-000000000000"  # replace before first deploy
-
-[[env.staging.kv_namespaces]]
-binding = "EMAIL_TOKENS"
-id = "0000000000000000000000000000000000"  # replace
 
 [[env.staging.services]]
 binding = "API"

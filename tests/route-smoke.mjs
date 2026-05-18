@@ -302,15 +302,22 @@ function smokeWranglerHygiene() {
   ];
   for (const f of files) {
     const content = readFileSync(resolve(ROOT, f.path), 'utf8');
+    // Strip TOML comments before scanning for placeholder ids so a *comment*
+    // about zero-id placeholders doesn't trip the guard.
+    const live = content.split('\n').map(l => l.replace(/#.*$/, '')).join('\n');
     const checks = {
-      'has [env.staging]':        /\[env\.staging\]/.test(content),
-      'staging name suffix':      /name\s*=\s*"itsalive-(api|serve)-staging"/.test(content),
-      'production routes set':    /api\.itsalive\.co\/\*|itsalive\.co\/\*/.test(content),
-      'staging routes set':       /\bapi-stg\.itsalive\.co\/\*|\*-stg\.itsalive\.co\/\*/.test(content),
-      'references deploy-hygiene':/deploy-hygiene\.md/.test(content),
-      'DEPLOY_SHA documented':    /DEPLOY_SHA/.test(content),
-      'rollback documented':      /\brollback\b/i.test(content),
-      'size/CPU note':            /(Worker size|CPU)/.test(content),
+      'has [env.staging]':            /\[env\.staging\]/.test(content),
+      'staging name suffix':          /name\s*=\s*"itsalive-(api|serve)-staging"/.test(content),
+      'production routes set':        /api\.itsalive\.co\/\*|itsalive\.co\/\*/.test(content),
+      'staging routes set':           /\bapi-stg\.itsalive\.co\/\*|\*-stg\.itsalive\.co\/\*/.test(content),
+      'references deploy-hygiene':    /deploy-hygiene\.md/.test(content),
+      'DEPLOY_SHA documented':        /DEPLOY_SHA/.test(content),
+      'rollback documented':          /\brollback\b/i.test(content),
+      'size/CPU note':                /(Worker size|CPU)/.test(content),
+      'no placeholder zero-id binding': !(
+        /(database_id|id)\s*=\s*"0{8}-0{4}-0{4}-0{4}-0{12}"/.test(live) ||
+        /(database_id|id)\s*=\s*"0{32,}"/.test(live)
+      ),
     };
     for (const [check, ok] of Object.entries(checks)) {
       record(`${f.label}: ${check}`, 'present', ok ? 'present' : 'missing', ok);
