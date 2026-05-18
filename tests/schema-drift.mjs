@@ -45,6 +45,101 @@ function extractTablesFromCode(source) {
   return refs;
 }
 
+// SQL keywords that can appear as bare identifiers — never count them as
+// column names, regardless of extraction source.
+const COLUMN_NOISE = new Set([
+  'select', 'from', 'where', 'group', 'order', 'limit', 'offset',
+  'set', 'values', 'using', 'as', 'on', 'and', 'or', 'not', 'null',
+  'returning', 'do', 'nothing', 'when', 'then', 'else', 'end', 'case',
+  'is', 'in', 'between', 'like', 'asc', 'desc', 'distinct', 'all',
+]);
+
+// Common JS Array / Object / Promise property names. Applied ONLY to the
+// qualified-ref scanner (`<table>.<col>`), since worker code uses idioms
+// like `apps.length`, `apps.map(...)`, `result.results` etc. — without the
+// filter the scanner would log those as "column on table apps". Not applied
+// to INSERT/UPDATE extraction, where these names can be legitimate columns
+// (e.g. `INSERT INTO app_data (... data ...)`).
+const JS_PROPERTY_NOISE = new Set([
+  'length', 'map', 'filter', 'find', 'reduce', 'foreach', 'some', 'every',
+  'push', 'pop', 'shift', 'unshift', 'slice', 'splice', 'concat', 'join',
+  'sort', 'reverse', 'includes', 'indexof', 'lastindexof',
+  'keys', 'entries', 'fromentries', 'assign',
+  'then', 'catch', 'finally', 'constructor', 'prototype', 'tostring',
+  'results', 'rows', 'success', 'meta', 'changes', 'last_row_id',
+]);
+
+// Pull column references out of worker SQL. Three signal sources:
+//   1. INSERT INTO <table> (col, col, ...) — explicit column list (high confidence).
+//   2. UPDATE <table> SET col = ..., col = ... — LHS identifiers (high confidence).
+//   3. Qualified refs <table_or_alias>.<col>, scoped to identifiers that match
+//      a real table name or its first-letter alias — best effort for SELECT.
+//
+// Unqualified column references in SELECT lists / WHERE clauses are NOT
+// captured: tying them to the right table without a real SQL parser is too
+// noisy. The report header calls out this scope explicitly so a reviewer
+// can see the bound.
+function extractColumnsFromCode(source, knownTables) {
+  const refs = new Map(); // table -> Set(column)
+
+  const addRef = (table, col, source = 'explicit') => {
+    if (!table || !col) return;
+    const t = table.toLowerCase();
+    const c = col.toLowerCase();
+    if (SQL_NOISE.has(t) || SQL_NOISE.has(c) || COLUMN_NOISE.has(c)) return;
+    // Extra noise filter for the ambiguous qualified-ref scanner only.
+    if (source === 'qualified' && JS_PROPERTY_NOISE.has(c)) return;
+    if (!/^[a-z_][a-z0-9_]*$/.test(c)) return;
+    if (!refs.has(t)) refs.set(t, new Set());
+    refs.get(t).add(c);
+  };
+
+  // 1. INSERT INTO <table> (cols)
+  const insertColsRe = /\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]+)\)/gi;
+  let m;
+  while ((m = insertColsRe.exec(source))) {
+    const table = m[1];
+    for (const raw of m[2].split(',')) {
+      const c = raw.trim().replace(/^["`\[]|["`\]]$/g, '');
+      addRef(table, c);
+    }
+  }
+
+  // 2. UPDATE <table> SET col = ..., col = ...
+  const updateRe = /\bUPDATE\s+([A-Za-z_][A-Za-z0-9_]*)\s+SET\s+([\s\S]+?)(?:\bWHERE\b|\bRETURNING\b|[;`'"]|\$\{)/gi;
+  while ((m = updateRe.exec(source))) {
+    const table = m[1];
+    const body = m[2];
+    let depth = 0;
+    let buf = '';
+    const parts = [];
+    for (const ch of body) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) { parts.push(buf); buf = ''; }
+      else buf += ch;
+    }
+    if (buf.trim()) parts.push(buf);
+    for (const p of parts) {
+      const cm = p.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+      if (cm) addRef(table, cm[1]);
+    }
+  }
+
+  // 3. Qualified refs: <table>.<col>, where <table> is a real table name.
+  if (knownTables && knownTables.size) {
+    for (const table of knownTables) {
+      const re = new RegExp(`\\b${table}\\.([A-Za-z_][A-Za-z0-9_]*)\\b`, 'gi');
+      let qm;
+      while ((qm = re.exec(source))) {
+        addRef(table, qm[1], 'qualified');
+      }
+    }
+  }
+
+  return refs;
+}
+
 function extractSchemaTables(sql) {
   const tables = new Map(); // table -> [columns]
   const re = /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*?)\)\s*;/gi;
@@ -128,15 +223,70 @@ function run() {
   const missingInSchema = referenced.filter(t => !schemaTables.has(t));
   const unusedInCode = defined.filter(t => !allRefs.has(t));
 
+  // Column-level drift: for each table that is BOTH referenced and defined,
+  // compare referenced columns (from INSERT col list, UPDATE SET, and qualified
+  // <table>.<col> refs) against schema column definitions. We only emit
+  // gap rows for tables that appear in both worlds — if the whole table is
+  // missing from schema, the table-level gap above already captures it.
+  const knownTables = new Set([...schemaTables.keys(), ...referenced]);
+  const allColRefs = new Map(); // table -> Map(label -> Set(cols))
+  for (const src of SOURCES) {
+    const cols = extractColumnsFromCode(codeByLabel.get(src.label), knownTables);
+    for (const [t, set] of cols) {
+      if (!allColRefs.has(t)) allColRefs.set(t, new Map());
+      allColRefs.get(t).set(src.label, set);
+    }
+  }
+
+  const columnGaps = []; // { table, missing: [cols], referencedBy: { api: Set, serve: Set } }
+  for (const t of referenced) {
+    if (!schemaTables.has(t)) continue; // captured by table-level missing list
+    const defined = new Set(schemaTables.get(t));
+    const usage = allColRefs.get(t) || new Map();
+    const refdCols = new Set();
+    for (const set of usage.values()) for (const c of set) refdCols.add(c);
+    const missing = [...refdCols].filter(c => !defined.has(c)).sort();
+    if (missing.length) {
+      columnGaps.push({ table: t, missing, refdCols: [...refdCols].sort() });
+    }
+  }
+
+  // Also track unused columns: schema-defined but never referenced. Best-effort
+  // — only columns that DO appear in INSERT/UPDATE/qualified-select extraction
+  // count as referenced, so this can over-report for columns only used in
+  // unqualified SELECT lists.
+  const unusedColumns = []; // { table, cols: [...] }
+  for (const t of defined) {
+    if (!schemaTables.has(t)) continue;
+    const dcols = schemaTables.get(t);
+    if (!dcols || !dcols.length) continue;
+    const usage = allColRefs.get(t) || new Map();
+    const refdCols = new Set();
+    for (const set of usage.values()) for (const c of set) refdCols.add(c);
+    const unused = dcols.filter(c => !refdCols.has(c));
+    if (unused.length === dcols.length && refdCols.size === 0) {
+      // No column refs extracted for this table — likely unqualified SELECTs
+      // only. Skip to avoid spurious "everything is unused" noise.
+      continue;
+    }
+    if (unused.length) unusedColumns.push({ table: t, cols: unused });
+  }
+
   const lines = [];
   lines.push('# D1 Schema Drift Report');
   lines.push('');
-  lines.push('Generated by `tests/schema-drift.mjs`. Compares table names referenced in worker source against `workers/api/schema.sql`.');
+  lines.push('Generated by `tests/schema-drift.mjs`. Static-analysis inventory of D1 table and column references in `workers/api/src/index.js` + `workers/serve/src/index.js`, compared against `workers/api/schema.sql`.');
+  lines.push('');
+  lines.push('**Scope of column extraction:** explicit column lists in `INSERT INTO t (...)`, LHS identifiers in `UPDATE t SET col = ...`, and qualified `t.col` references. Unqualified column names in `SELECT` / `WHERE` clauses are not tied to a table by this static pass — treat the "unused in code" column list as best-effort. Tables flagged whole-table missing already capture all of their columns implicitly.');
+  lines.push('');
+  lines.push('## Summary');
   lines.push('');
   lines.push(`- Tables referenced in code: **${referenced.length}**`);
   lines.push(`- Tables defined in schema:  **${defined.length}**`);
   lines.push(`- Referenced but **not defined** in schema: **${missingInSchema.length}**`);
   lines.push(`- Defined but **not referenced** in code:  **${unusedInCode.length}**`);
+  lines.push(`- Tables with **column-level gaps** (referenced cols missing from schema): **${columnGaps.length}**`);
+  lines.push(`- Tables with **unused columns** (schema-defined, not seen in extracted refs): **${unusedColumns.length}**`);
   lines.push('');
   lines.push('## Tables referenced in code but missing from schema');
   lines.push('');
@@ -161,7 +311,35 @@ function run() {
     for (const t of unusedInCode) lines.push(`- \`${t}\``);
   }
   lines.push('');
-  lines.push('## Full reference map');
+  lines.push('## Column-level gaps');
+  lines.push('');
+  lines.push('Tables that *are* defined in schema, but where the code references columns that are not declared. Each gap is a migration candidate or a documented intentional gap.');
+  lines.push('');
+  if (columnGaps.length === 0) {
+    lines.push('_(none — every column extracted from INSERT/UPDATE/qualified-SELECT matches a defined column)_');
+  } else {
+    lines.push('| Table | Missing columns | All columns referenced in code |');
+    lines.push('|-------|-----------------|--------------------------------|');
+    for (const gap of columnGaps) {
+      lines.push(`| \`${gap.table}\` | ${gap.missing.map(c => `\`${c}\``).join(', ')} | ${gap.refdCols.map(c => `\`${c}\``).join(', ')} |`);
+    }
+  }
+  lines.push('');
+  lines.push('## Columns defined in schema but not seen in extracted refs');
+  lines.push('');
+  lines.push('Best-effort: a column listed here may still be used in an unqualified SELECT list (not captured by static extraction). Use this to spot likely-dead columns; verify by grepping the source before dropping.');
+  lines.push('');
+  if (unusedColumns.length === 0) {
+    lines.push('_(none, or every defined table had no extractable column refs)_');
+  } else {
+    lines.push('| Table | Unused columns |');
+    lines.push('|-------|----------------|');
+    for (const u of unusedColumns) {
+      lines.push(`| \`${u.table}\` | ${u.cols.map(c => `\`${c}\``).join(', ')} |`);
+    }
+  }
+  lines.push('');
+  lines.push('## Full table reference map');
   lines.push('');
   lines.push('| Table | Defined | api | serve |');
   lines.push('|-------|---------|-----|-------|');
@@ -184,13 +362,15 @@ function run() {
     defined: defined.length,
     missingInSchema,
     unusedInCode,
+    columnGaps,
+    unusedColumns,
     reportPath,
   };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const result = run();
-  console.log(`schema-drift: ${result.referenced} referenced, ${result.defined} defined, ${result.missingInSchema.length} missing-from-schema, ${result.unusedInCode.length} unused-in-code`);
+  console.log(`schema-drift: ${result.referenced} tables referenced, ${result.defined} defined, ${result.missingInSchema.length} missing-from-schema, ${result.unusedInCode.length} unused-in-code, ${result.columnGaps.length} tables with column-level gaps, ${result.unusedColumns.length} tables with unused columns`);
   console.log(`report: ${result.reportPath}`);
 }
 

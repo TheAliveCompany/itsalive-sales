@@ -279,13 +279,22 @@ async function smokeCliDeploy() {
 function smokeSchemaDrift() {
   const drift = runSchemaDrift();
   // The harness is allowed to *report* drift, not to fix it. Pass condition:
-  // the inventory ran, found at least one defined table, and the report
-  // exists on disk.
-  const passed = drift.defined >= 1 && typeof drift.reportPath === 'string';
+  // the inventory ran, found at least one defined table, the report exists on
+  // disk, AND the report includes column-level inventory (gap section present
+  // and column-extraction is exercising the source — i.e. the structure is
+  // wired through even if every defined table currently produces no gaps).
+  const reportText = readFileSync(drift.reportPath, 'utf8');
+  const hasColumnSection = /## Column-level gaps/.test(reportText)
+    && /## Columns defined in schema but not seen in extracted refs/.test(reportText);
+  const hasColumnArrays = Array.isArray(drift.columnGaps) && Array.isArray(drift.unusedColumns);
+  const passed = drift.defined >= 1
+    && typeof drift.reportPath === 'string'
+    && hasColumnSection
+    && hasColumnArrays;
   record(
-    'schema drift inventory',
-    'report generated; ≥1 defined table',
-    `${drift.referenced} referenced / ${drift.defined} defined / ${drift.missingInSchema.length} missing-from-schema`,
+    'schema drift inventory (tables + columns)',
+    'report generated; column-level gap sections present',
+    `${drift.referenced} tables ref / ${drift.defined} tables defined / ${drift.missingInSchema.length} missing-from-schema / ${drift.columnGaps.length} col-gap tables / ${drift.unusedColumns.length} unused-col tables`,
     passed,
     `report: ${drift.reportPath.replace(ROOT + '/', '')}`,
   );
