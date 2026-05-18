@@ -12,7 +12,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createEnv, makeCtx, installFetchStub } from './harness/env.js';
-import { runFirstDeploy } from '../cli/src/deploy.js';
+import { main as cliMain } from '../cli/src/index.js';
 import { run as runSchemaDrift } from './schema-drift.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -141,17 +141,28 @@ async function smokeServeRoute() {
 }
 
 async function smokeCliDeploy() {
-  // CLI talks to /deploy/init, polls /status, PUTs /upload, POSTs /finalize.
-  // We back its fetch with a programmable stub and assert the call sequence.
+  // Exercise the real CLI entrypoint (cli/src/index.js main()) end-to-end
+  // with mocked prompts, fetch, filesystem, glob, and sleep — covering the
+  // first-deploy path: subdomain check → /deploy/init → /status polls →
+  // /upload → /finalize → /docs/itsalive-md → ITSALIVE.md + CLAUDE.md writes.
   const apiUrl = 'https://api.itsalive.co';
   const calls = [];
+  const writes = {};
   let pollCount = 0;
+  const promptsAsked = [];
+  let promptSubdomainCalls = 0;
+  let openUrlCalls = 0;
 
   const fetchStub = async (input, init = {}) => {
     const url = typeof input === 'string' ? input : input.url;
     const method = (init.method || 'GET').toUpperCase();
     calls.push({ url, method });
 
+    if (url.endsWith('/check-subdomain') && method === 'POST') {
+      return new Response(JSON.stringify({ available: true }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    }
     if (url.endsWith('/deploy/init') && method === 'POST') {
       return new Response(JSON.stringify({ deploy_id: 'd-test', pre_verified: false }), {
         status: 200, headers: { 'content-type': 'application/json' },
@@ -159,7 +170,7 @@ async function smokeCliDeploy() {
     }
     if (url.includes('/deploy/d-test/status')) {
       pollCount++;
-      const verified = pollCount >= 2; // verify on the second poll
+      const verified = pollCount >= 2;
       return new Response(JSON.stringify({ verified, subdomain: 'smoke' }), {
         status: 200, headers: { 'content-type': 'application/json' },
       });
@@ -174,39 +185,94 @@ async function smokeCliDeploy() {
         deployToken: 'tok-smoke',
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
+    if (url.endsWith('/docs/itsalive-md')) {
+      return new Response('# stub itsalive template\n', {
+        status: 200, headers: { 'content-type': 'text/markdown' },
+      });
+    }
     return new Response(JSON.stringify({ error: `unmocked ${method} ${url}` }), { status: 599 });
   };
 
-  const result = await runFirstDeploy({
-    apiUrl,
-    subdomain: 'smoke',
-    email: 'dev@example.com',
-    files: ['index.html', 'app.js'],
+  // In-memory fixture filesystem. Only paths we explicitly seed exist; reads
+  // for anything else fail loudly so a regression that depends on real disk
+  // state shows up immediately.
+  const fakeCwd = '/fixture/project';
+  const fs = new Map();
+  fs.set(`${fakeCwd}/index.html`, '<!doctype html><h1>smoke</h1>');
+  fs.set(`${fakeCwd}/app.js`, 'console.log("smoke");');
+
+  const deps = {
+    argv: ['node', 'cli/src/index.js'],
+    cwd: () => fakeCwd,
+    existsSync: (p) => fs.has(p),
+    readFile: async (p, enc) => {
+      if (!fs.has(p)) throw new Error(`fixture-fs: no such file: ${p}`);
+      const v = fs.get(p);
+      if (enc === 'utf-8' || enc === 'utf8') return typeof v === 'string' ? v : v.toString('utf8');
+      return typeof v === 'string' ? Buffer.from(v) : v;
+    },
+    writeFile: async (p, content) => {
+      writes[p] = typeof content === 'string' ? content : Buffer.from(content).toString('utf8');
+      fs.set(p, content);
+    },
+    mkdir: async () => {},
+    glob: async () => ['index.html', 'app.js'],
+    prompts: async (q) => {
+      promptsAsked.push(q.name);
+      if (q.name === 'email') return { email: 'dev@example.com' };
+      if (q.name === 'publishDir') return { publishDir: '.' };
+      if (q.name === 'open') return { open: false };
+      return {};
+    },
+    promptSubdomain: async () => { promptSubdomainCalls++; return 'smoke'; },
     fetchImpl: fetchStub,
-    readFile: async (name) => Buffer.from(`// stub content for ${name}\n`),
-    sleep: async () => {}, // skip wait
-    pollIntervalMs: 0,
-  });
+    sleep: async () => {},
+    openUrl: () => { openUrlCalls++; },
+    exit: (code) => { throw new Error(`exit:${code}`); },
+    log: () => {},
+    errorLog: () => {},
+    spinner: () => ({
+      start() { return this; },
+      succeed() { return this; },
+      fail() { return this; },
+      set text(_) {},
+    }),
+  };
+
+  const result = await cliMain(deps);
 
   const sequence = calls.map(c => `${c.method} ${c.url.replace(apiUrl, '')}`);
   const expectedSequence = [
+    'POST /check-subdomain',
     'POST /deploy/init',
     'GET /deploy/d-test/status',
     'GET /deploy/d-test/status',
     'PUT /deploy/d-test/upload?file=index.html',
     'PUT /deploy/d-test/upload?file=app.js',
     'POST /deploy/d-test/finalize',
+    'GET /docs/itsalive-md',
   ];
+  const wroteConfig = !!writes[`${fakeCwd}/.itsalive`]
+    && writes[`${fakeCwd}/.itsalive`].includes('tok-smoke');
+  const wroteItsaliveMd = !!writes[`${fakeCwd}/ITSALIVE.md`]
+    && writes[`${fakeCwd}/ITSALIVE.md`].includes('smoke.itsalive.co');
+  const wroteClaudeMd = !!writes[`${fakeCwd}/CLAUDE.md`];
   const passed = JSON.stringify(sequence) === JSON.stringify(expectedSequence)
-    && result.subdomain === 'smoke'
-    && result.deployToken === 'tok-smoke'
-    && result.uploadedCount === 2;
+    && result?.subdomain === 'smoke'
+    && result?.deployToken === 'tok-smoke'
+    && promptSubdomainCalls === 1
+    && promptsAsked.includes('email')
+    && promptsAsked.includes('open')
+    && openUrlCalls === 0
+    && wroteConfig
+    && wroteItsaliveMd
+    && wroteClaudeMd;
   record(
-    'cli runFirstDeploy(smoke, [index.html, app.js])',
+    'cli main() first-deploy (smoke, mocked prompts/fetch/fs)',
     expectedSequence.join(' → '),
     sequence.join(' → '),
     passed,
-    `subdomain=${result.subdomain} deployToken=${result.deployToken} uploaded=${result.uploadedCount}`,
+    `subdomain=${result?.subdomain} token=${result?.deployToken} promptSubdomain=${promptSubdomainCalls}x prompts=[${promptsAsked.join(',')}] wrote=[.itsalive,ITSALIVE.md,CLAUDE.md]=${[wroteConfig, wroteItsaliveMd, wroteClaudeMd].join(',')}`,
   );
 }
 
