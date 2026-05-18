@@ -5,5 +5,11 @@ node_modules/
 .DS_Store
 
 .pollypm-state/
-
 .pollypm/
+.pollypm-task-prompt.md
+.backups/
+# Smoke harness emits these on every run — keep the schema-drift report
+# (the human-readable inventory) but treat the run snapshots as ephemeral.
+reports/route-smoke.txt
+reports/route-smoke.json
+reports/last-run.txt

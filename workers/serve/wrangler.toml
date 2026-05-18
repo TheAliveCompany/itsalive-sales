@@ -3,10 +3,17 @@ main = "src/index.js"
 compatibility_date = "2024-01-01"
 workers_dev = true
 
+# Production routes.
 routes = [
   { pattern = "*.itsalive.co/*", zone_name = "itsalive.co" },
   { pattern = "crosslet.net/*", zone_name = "crosslet.net" }
 ]
+
+[vars]
+WORKER_NAME = "itsalive-serve"
+DEPLOY_ENV = "production"
+# DEPLOY_SHA is injected at build time:
+#   wrangler deploy --var DEPLOY_SHA:"$(git rev-parse --short HEAD)"
 
 [[r2_buckets]]
 binding = "SITES"
@@ -30,3 +37,58 @@ service = "itsalive-api"
 [[analytics_engine_datasets]]
 binding = "ANALYTICS"
 dataset = "itsalive-analytics"
+
+# ---------------------------------------------------------------------------
+# Staging environment.
+#
+# Deploy with: wrangler deploy --env staging --var DEPLOY_SHA:"$(git rev-parse --short HEAD)"
+# Serves *-stg.itsalive.co subdomains, which are reserved by the API in
+# /check-subdomain so no real user app can collide with this pattern.
+# Service binding points at the staging API worker.
+#
+# D1 and KV bindings are intentionally NOT declared in this committed
+# config (placeholder ids would deploy against a non-existent resource
+# and fail at request time). Provision real staging resources and add
+# the binding blocks via a gitignored local override before the first
+# staging deploy — see docs/runbooks/deploy-hygiene.md.
+# ---------------------------------------------------------------------------
+[env.staging]
+name = "itsalive-serve-staging"
+workers_dev = true
+routes = [
+  { pattern = "*-stg.itsalive.co/*", zone_name = "itsalive.co" }
+]
+
+[env.staging.vars]
+WORKER_NAME = "itsalive-serve-staging"
+DEPLOY_ENV = "staging"
+
+[[env.staging.r2_buckets]]
+binding = "SITES"
+bucket_name = "itsalive-sites-staging"
+
+[[env.staging.services]]
+binding = "API"
+service = "itsalive-api-staging"
+
+[[env.staging.analytics_engine_datasets]]
+binding = "ANALYTICS"
+dataset = "itsalive-analytics-staging"
+
+# ---------------------------------------------------------------------------
+# Deploy hygiene checklist — see docs/runbooks/deploy-hygiene.md for the
+# canonical version.
+#
+#   1. Run smoke tests:           npm run smoke
+#   2. Stamp the deploy:          DEPLOY_SHA=$(git rev-parse --short HEAD)
+#   3. Staging first:             wrangler deploy --env staging --var DEPLOY_SHA:"$DEPLOY_SHA"
+#   4. Verify on staging:         curl https://anything-stg.itsalive.co/_health
+#   5. Production deploy:         wrangler deploy --var DEPLOY_SHA:"$DEPLOY_SHA"
+#   6. Verify deployment ID:      wrangler deployments list --name itsalive-serve | head -3
+#   7. Rollback if needed:        wrangler rollback --message "reason" --name itsalive-serve
+#
+# Worker size/CPU headroom: bundle is ~6k lines of JS plus inline HTML
+# pages — watch "Total Upload" in build output. The serve worker is on the
+# user-request hot path; favour staying well under the 30 s CPU budget by
+# keeping any new DB call behind a feature flag until exercised in staging.
+# ---------------------------------------------------------------------------

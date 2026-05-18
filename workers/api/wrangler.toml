@@ -2,9 +2,18 @@ name = "itsalive-api"
 main = "src/index.js"
 compatibility_date = "2024-01-01"
 
+# Production routes (apply unless --env staging is used).
 routes = [
   { pattern = "api.itsalive.co/*", zone_name = "itsalive.co" }
 ]
+
+# Stamp the deployed bundle with the commit SHA so /version (and logs)
+# can correlate runtime behaviour to a known commit.
+[vars]
+WORKER_NAME = "itsalive-api"
+DEPLOY_ENV = "production"
+# DEPLOY_SHA is injected at build time:
+#   wrangler deploy --var DEPLOY_SHA:"$(git rev-parse --short HEAD)"
 
 [[r2_buckets]]
 binding = "SITES"
@@ -33,13 +42,64 @@ dataset = "itsalive-analytics"
 [triggers]
 crons = ["* * * * *"]  # Every minute
 
+# ---------------------------------------------------------------------------
+# Staging environment.
+#
+# Deploy with: wrangler deploy --env staging --var DEPLOY_SHA:"$(git rev-parse --short HEAD)"
+# Routes use *-stg.itsalive.co — the /check-subdomain endpoint reserves the
+# -stg suffix so staging hostnames cannot collide with user apps.
+#
+# D1 and KV bindings are intentionally NOT declared in this committed
+# config: their ids would have to be placeholders, and a placeholder id
+# is a footgun (wrangler will happily deploy against it, then fail at
+# request time on a real bucket/db lookup). Provision real staging
+# resources and add the binding blocks via a gitignored local override
+# before the first staging deploy:
+#
+#   npx wrangler d1 create itsalive-db-staging
+#   npx wrangler kv namespace create RATE_LIMITS_STG
+#   npx wrangler kv namespace create EMAIL_TOKENS_STG
+#   npx wrangler r2 bucket create itsalive-sites-staging
+#
+# Then append the real bindings to wrangler.toml in a local-only commit
+# (or a sibling wrangler.staging.local.toml referenced from CI). Until
+# that lands, wrangler deploy --env staging will fail loudly because the
+# DB binding is missing — which is the desired behaviour. See
+# docs/runbooks/deploy-hygiene.md → "What blocks a deploy".
+# ---------------------------------------------------------------------------
+[env.staging]
+name = "itsalive-api-staging"
+routes = [
+  { pattern = "api-stg.itsalive.co/*", zone_name = "itsalive.co" }
+]
+
+[env.staging.vars]
+WORKER_NAME = "itsalive-api-staging"
+DEPLOY_ENV = "staging"
+
+[[env.staging.r2_buckets]]
+binding = "SITES"
+bucket_name = "itsalive-sites-staging"
+
+[[env.staging.analytics_engine_datasets]]
+binding = "ANALYTICS"
+dataset = "itsalive-analytics-staging"
+
+# No cron trigger on staging — cron jobs in staging would fire real HTTP
+# callbacks to (potentially) production-shaped URLs.
+
+# ---------------------------------------------------------------------------
 # Required secrets (add with: wrangler secret put SECRET_NAME):
-# - SECRETS_MASTER_KEY: Master key for encrypting app secrets (used by serverless functions)
-# - CLOUDFLARE_API_TOKEN: API token with Zone:Edit, DNS:Edit, Workers Routes:Edit permissions
+# Production:                     Staging (suffix with --env staging):
+#   wrangler secret put X         wrangler secret put X --env staging
+#
+# - SECRETS_MASTER_KEY: Master key for encrypting app secrets
+# - CLOUDFLARE_API_TOKEN: Zone:Edit, DNS:Edit, Workers Routes:Edit
 # - CLOUDFLARE_ZONE_ID: Zone ID for itsalive.co
 # - CLOUDFLARE_ACCOUNT_ID: Account ID for creating new zones
-# - STRIPE_SECRET_KEY: Stripe secret key (sk_live_... or sk_test_...)
-# - STRIPE_WEBHOOK_SECRET: Stripe webhook signing secret (whsec_...)
+# - STRIPE_SECRET_KEY: sk_live_... (prod) / sk_test_... (staging)
+# - STRIPE_WEBHOOK_SECRET: whsec_...
+# ---------------------------------------------------------------------------
 
 # Stripe Setup Instructions:
 # 1. Create products in Stripe Dashboard:
@@ -56,3 +116,21 @@ crons = ["* * * * *"]  # Every minute
 #    - payment_intent.succeeded
 #    - payment_method.attached
 # 4. Set the webhook secret as STRIPE_WEBHOOK_SECRET
+
+# ---------------------------------------------------------------------------
+# Deploy hygiene checklist — see docs/runbooks/deploy-hygiene.md for the
+# canonical version.
+#
+#   1. Run smoke tests:           npm run smoke
+#   2. Stamp the deploy:          DEPLOY_SHA=$(git rev-parse --short HEAD)
+#   3. Staging first:             wrangler deploy --env staging --var DEPLOY_SHA:"$DEPLOY_SHA"
+#   4. Verify on staging:         curl https://api-stg.itsalive.co/check-subdomain ...
+#   5. Production deploy:         wrangler deploy --var DEPLOY_SHA:"$DEPLOY_SHA"
+#   6. Verify deployment ID:      wrangler deployments list --name itsalive-api | head -3
+#   7. Rollback if needed:        wrangler rollback --message "reason" --name itsalive-api
+#
+# Worker size/CPU headroom guardrails (Workers Paid plan: 10 MB bundle,
+# 30s CPU per request). Current bundle is ~10k lines of JS — watch the
+# build output for "Total Upload" approaching 5 MB; split routes if it
+# crosses that threshold.
+# ---------------------------------------------------------------------------
