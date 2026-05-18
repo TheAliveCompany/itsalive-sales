@@ -1,4 +1,4 @@
-# ✓ itsalive/35 SHIPPED — Operational critique complete; Candidate A preferred with observability, deploy 
+# [CANCELLED] ✓ itsalive/35 SHIPPED — Operational critique complete; Candidate A preferred with observability, deploy 
 
 Critique plan: operations
 
