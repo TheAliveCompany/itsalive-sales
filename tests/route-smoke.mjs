@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createEnv, makeCtx, installFetchStub } from './harness/env.js';
 import { main as cliMain } from '../cli/src/index.js';
+import { runFirstDeploy } from '../cli/src/deploy.js';
 import { run as runSchemaDrift } from './schema-drift.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -276,6 +277,105 @@ async function smokeCliDeploy() {
   );
 }
 
+async function smokeDeployPollBoundary() {
+  // Regression: runFirstDeploy must succeed when verification arrives on the
+  // final allowed poll, and must throw a deterministic timeout when it
+  // never arrives within maxPolls. Both are exercised via the exported
+  // helper with injected fetch/sleep — no real network, no real timers.
+  const baseFetch = (verifiedOnPoll) => {
+    let pollSeen = 0;
+    return async (input, init = {}) => {
+      const url = typeof input === 'string' ? input : input.url;
+      const method = (init.method || 'GET').toUpperCase();
+      if (url.endsWith('/deploy/init') && method === 'POST') {
+        return new Response(JSON.stringify({ deploy_id: 'd-edge', pre_verified: false }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/deploy/d-edge/status')) {
+        pollSeen++;
+        return new Response(JSON.stringify({ verified: pollSeen >= verifiedOnPoll }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('/deploy/d-edge/upload')) {
+        return new Response('', { status: 200 });
+      }
+      if (url.endsWith('/deploy/d-edge/finalize') && method === 'POST') {
+        return new Response(JSON.stringify({
+          subdomain: 'edge', email: 'dev@example.com', deployToken: 'tok-edge',
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ error: `unmocked ${method} ${url}` }), { status: 599 });
+    };
+  };
+
+  // Case A: verified on the LAST allowed poll (maxPolls=2, verified on poll 2).
+  // Pre-fix this threw 'Timed out waiting for email verification'.
+  {
+    const pollsLog = [];
+    let lastResult = null;
+    let threw = null;
+    try {
+      lastResult = await runFirstDeploy({
+        subdomain: 'edge',
+        email: 'dev@example.com',
+        files: ['index.html'],
+        fetchImpl: baseFetch(2),
+        readFile: async () => Buffer.from('<h1>edge</h1>'),
+        sleep: async () => {},
+        pollIntervalMs: 0,
+        maxPolls: 2,
+        onEvent: (e) => { if (e.kind === 'status:poll') pollsLog.push(`${e.poll}:${e.verified}`); },
+      });
+    } catch (e) {
+      threw = e;
+    }
+    const passed = !threw
+      && lastResult?.subdomain === 'edge'
+      && lastResult?.deployToken === 'tok-edge'
+      && pollsLog.length === 2
+      && pollsLog[0] === '1:false'
+      && pollsLog[1] === '2:true';
+    record(
+      'cli deploy: verification on final allowed poll succeeds',
+      'no throw; subdomain=edge; polls=[1:false,2:true]',
+      threw ? `threw: ${threw.message}` : `subdomain=${lastResult?.subdomain} polls=[${pollsLog.join(',')}]`,
+      passed,
+    );
+  }
+
+  // Case B: verification never arrives — must throw a deterministic timeout.
+  {
+    const pollsLog = [];
+    let threw = null;
+    try {
+      await runFirstDeploy({
+        subdomain: 'edge',
+        email: 'dev@example.com',
+        files: ['index.html'],
+        fetchImpl: baseFetch(99),
+        readFile: async () => Buffer.from('<h1>edge</h1>'),
+        sleep: async () => {},
+        pollIntervalMs: 0,
+        maxPolls: 3,
+        onEvent: (e) => { if (e.kind === 'status:poll') pollsLog.push(`${e.poll}:${e.verified}`); },
+      });
+    } catch (e) {
+      threw = e;
+    }
+    const passed = !!threw
+      && /Timed out waiting for email verification/.test(threw.message)
+      && pollsLog.length === 3;
+    record(
+      'cli deploy: never-verified path throws timeout after maxPolls',
+      'throws "Timed out waiting for email verification"; polls=3',
+      threw ? `threw: ${threw.message}; polls=${pollsLog.length}` : `no throw; polls=${pollsLog.length}`,
+      passed,
+    );
+  }
+}
+
 function smokeSchemaDrift() {
   const drift = runSchemaDrift();
   // The harness is allowed to *report* drift, not to fix it. Pass condition:
@@ -357,6 +457,7 @@ async function main() {
     await smokeApiRoute();
     await smokeServeRoute();
     await smokeCliDeploy();
+    await smokeDeployPollBoundary();
     smokeSchemaDrift();
     smokeWranglerHygiene();
   } catch (e) {

@@ -46,10 +46,9 @@ export async function runFirstDeploy({
   onEvent({ kind: 'init:ok', deployId, preVerified: !!initData.pre_verified });
 
   if (!initData.pre_verified) {
-    let polls = 0;
-    while (polls < maxPolls) {
+    let verified = false;
+    for (let polls = 1; polls <= maxPolls; polls++) {
       await sleep(pollIntervalMs);
-      polls++;
       const statusRes = await fetchImpl(`${apiUrl}/deploy/${deployId}/status`);
       const statusData = await statusRes.json();
       if (statusData.error) {
@@ -57,9 +56,9 @@ export async function runFirstDeploy({
         throw new Error(statusData.error);
       }
       onEvent({ kind: 'status:poll', poll: polls, verified: !!statusData.verified });
-      if (statusData.verified) break;
+      if (statusData.verified) { verified = true; break; }
     }
-    if (polls >= maxPolls) {
+    if (!verified) {
       throw new Error('Timed out waiting for email verification');
     }
   }
