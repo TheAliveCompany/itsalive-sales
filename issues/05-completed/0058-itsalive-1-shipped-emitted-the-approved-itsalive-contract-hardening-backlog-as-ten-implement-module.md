@@ -1,4 +1,4 @@
-# ✓ itsalive/1 SHIPPED — Emitted the approved itsalive contract-hardening backlog as ten implement_module
+# [CANCELLED] ✓ itsalive/1 SHIPPED — Emitted the approved itsalive contract-hardening backlog as ten implement_module
 
 Plan project itsalive
 
