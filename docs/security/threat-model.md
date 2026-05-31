@@ -45,7 +45,7 @@ land contract tests for that surface.
 
 - Cloudflare account-level security (zone admin, account-level API tokens, Workers KV/R2 IAM). Tracked as an environmental risk only.
 - The PollyPM tooling under `.pollypm/`.
-- End-user app code that customers ship into R2 (treated as untrusted; see §3.4 and §4.7).
+- End-user app code that customers ship into R2 (treated as untrusted; see §3.4 and §4.6).
 
 ---
 
@@ -80,7 +80,7 @@ with them is rejected unless this document is updated in the same PR.
 
 | Rule | Status | Source |
 |------|--------|--------|
-| API worker MUST refuse cross-origin requests it cannot map back to a known `subdomain` (via `Origin`/`Host`/`X-Forwarded-Host`/`X-Subdomain`) or a `deploy_token`, or treat them as unauthenticated. | partial — `getSubdomain()` does the mapping but `X-Subdomain` is trusted unconditionally on `/functions/*`. See §4.7 and Risk Ledger `RISK-FUNC-001`. | `workers/api/src/index.js:630` (getSubdomain), `workers/api/src/index.js:9688` (functions) |
+| API worker MUST refuse cross-origin requests it cannot map back to a known `subdomain` (via `Origin`/`Host`/`X-Forwarded-Host`/`X-Subdomain`) or a `deploy_token`, or treat them as unauthenticated. | partial — `getSubdomain()` does the mapping but `X-Subdomain` is trusted unconditionally on `/functions/*`. See §4.6 and Risk Ledger `RISK-FUNC-001`. | `workers/api/src/index.js:630` (getSubdomain), `workers/api/src/index.js:9688` (functions) |
 | The `Access-Control-Allow-Origin` reflector MUST be derived from a checked list (`itsalive.co`, `*.itsalive.co`, verified custom domain in `apps.custom_domain`, or `localhost:3000` in dev only). It MUST NOT echo arbitrary `Origin` headers. | in place | `workers/api/src/index.js:32-94` |
 | `localhost:3000` MUST only be allowed when an explicit dev/staging flag is set, not in the production worker. | **not in place** — currently always allowed. See Risk Ledger `RISK-CORS-001`. | `workers/api/src/index.js:49` |
 | State-changing requests authenticated by cookie MUST also be acceptable when authenticated only by an `Origin` we trust, because `SameSite=Lax` already blocks the top-level CSRF cases. New endpoints SHOULD prefer `SameSite=Strict` or require deploy-token-in-body when the threat model permits. | conventional | `Set-Cookie` headers across `workers/api/src/index.js` |
@@ -380,7 +380,7 @@ is implicit; document and test it).
 **Open risks:** `RISK-DEPLOY-001`, `RISK-DEPLOY-002`, `RISK-DEPLOY-003`,
 `RISK-DEPLOY-004` (no audit log of token use), `RISK-DEPLOY-005` (`/push` and
 `/push/upload` upload arbitrary R2 keys under the token's subdomain — including
-overwriting `_functions/*` paths used by §4.7).
+overwriting `_functions/*` paths used by §4.6).
 
 ### 4.4 Same-origin proxy paths (serve worker)
 
@@ -397,8 +397,8 @@ overwriting `_functions/*` paths used by §4.7).
 | CORS reflection of attacker `Origin` | Response always sets `Access-Control-Allow-Origin: https://${host}` where `host` is the inbound request `Host` (and `subdomain` was already DB-validated for custom domains, `92-111`) | OK |
 | `OPTIONS` preflight echoes credentials | Preflight handler (`576-586`) hardcodes credentials true and methods | OK |
 | `/_itsalive/*` accepts anonymous bug reports as the originating subdomain | Subdomain inferred from `getSubdomain` (no auth required) — anonymous tenants can spam reports | `RISK-PROXY-002` |
-| `/api/*` proxy sets `X-Subdomain` for the function runtime; if the API worker is reached directly (not via serve), the function runtime trusts whatever `X-Subdomain` the caller sets | The proxy itself is fine; the **API worker** must mistrust the header. See §4.7. | `RISK-FUNC-001` |
-| Proxy forwards `X-Forwarded-Host` from the inbound request | Set explicitly by the serve worker; the API worker treats it as informational (uses `getSubdomain` from `Host`/`Origin`). New API routes MUST NOT use `X-Forwarded-Host` as an auth input. | document this contract; tested by §4.7 obligations |
+| `/api/*` proxy sets `X-Subdomain` for the function runtime; if the API worker is reached directly (not via serve), the function runtime trusts whatever `X-Subdomain` the caller sets | The proxy itself is fine; the **API worker** must mistrust the header. See §4.6. | `RISK-FUNC-001` |
+| Proxy forwards `X-Forwarded-Host` from the inbound request | Set explicitly by the serve worker; the API worker treats it as informational (uses `getSubdomain` from `Host`/`Origin`). New API routes MUST NOT use `X-Forwarded-Host` as an auth input. | document this contract; tested by §4.6 obligations |
 
 **Required contract tests (Module 5/6, depending on which subroute family):**
 
@@ -657,7 +657,7 @@ reserved-name policy spans both).
 
 | Surface | Depends on | Why |
 |---------|------------|-----|
-| Function runtime (§4.7) | Deploy tokens (§4.3) and Subdomain ownership (§4.8) | Function code is uploaded to R2 with a deploy token; a deploy-token leak is also a function-code-injection. |
+| Function runtime (§4.6) | Deploy tokens (§4.3) and Subdomain ownership (§4.8) | Function code is uploaded to R2 with a deploy token; a deploy-token leak is also a function-code-injection. |
 | Custom domains (§4.7) | Provider proxies (§4.5, Cloudflare) and Cookie scope rules (§3.2) | Domain setup uses our platform Cloudflare token; auth handoff uses the callback exchange. |
 | Generated docs (§4.11) | Every other section | Every documented promise must be testable; the contract-test rule binds the docs to every other surface. |
 | Owner auth (§4.2) | Subdomain ownership (§4.8) | `isAppOwner` joins `apps.owner_id` → `owners.email`. |
