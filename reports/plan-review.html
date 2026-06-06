@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>itsalive Plan Review</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <style>
+    :root {
+      --bg: #f4f7f6;
+      --paper: #fbfdfc;
+      --surface: #ffffff;
+      --recessed: #edf3f1;
+      --border: rgba(22, 68, 64, 0.14);
+      --text: #163432;
+      --muted: #5c706d;
+      --current: #25637a;
+      --planned: #087f5b;
+      --risk: #b45309;
+      --bad: #b42318;
+      --ink: #203a43;
+      --shadow: 0 18px 42px rgba(18, 52, 49, 0.12);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: "IBM Plex Sans", ui-sans-serif, sans-serif;
+      color: var(--text);
+      background:
+        linear-gradient(rgba(20, 80, 74, 0.045) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(20, 80, 74, 0.045) 1px, transparent 1px),
+        radial-gradient(circle at 20% 0%, rgba(8, 127, 91, 0.12), transparent 36rem),
+        var(--bg);
+      background-size: 28px 28px, 28px 28px, auto, auto;
+    }
+    a { color: var(--current); }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(220px, 260px) minmax(0, 1fr);
+      gap: 28px;
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 28px;
+    }
+    nav {
+      position: sticky;
+      top: 18px;
+      align-self: start;
+      border: 1px solid var(--border);
+      background: rgba(251, 253, 252, 0.84);
+      backdrop-filter: blur(12px);
+      padding: 18px;
+      border-radius: 8px;
+    }
+    nav strong { display: block; margin-bottom: 12px; font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; }
+    nav a {
+      display: block;
+      padding: 8px 0;
+      color: var(--muted);
+      text-decoration: none;
+      border-top: 1px solid rgba(22, 68, 64, 0.08);
+    }
+    nav a:hover { color: var(--text); }
+    main { min-width: 0; }
+    section { margin-bottom: 28px; }
+    .hero {
+      padding: 34px;
+      background: linear-gradient(135deg, rgba(255,255,255,0.94), rgba(230, 241, 238, 0.92));
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: var(--shadow);
+    }
+    .eyebrow {
+      font-family: "IBM Plex Mono", ui-monospace, monospace;
+      color: var(--planned);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      margin-bottom: 10px;
+    }
+    h1 { margin: 0; font-size: clamp(34px, 5vw, 64px); line-height: 1; letter-spacing: 0; }
+    h2 { margin: 0 0 14px; font-size: 28px; letter-spacing: 0; }
+    h3 { margin: 0 0 10px; font-size: 18px; }
+    p { line-height: 1.58; }
+    .lead { max-width: 980px; color: var(--muted); font-size: 21px; }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .card {
+      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 18px;
+      overflow-wrap: break-word;
+    }
+    .metric .num {
+      display: block;
+      font-family: "IBM Plex Mono", ui-monospace, monospace;
+      font-size: 32px;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+    .metric span:last-child { color: var(--muted); }
+    .tag {
+      display: inline-flex;
+      margin: 3px 4px 3px 0;
+      padding: 4px 8px;
+      border-radius: 999px;
+      font-family: "IBM Plex Mono", ui-monospace, monospace;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: var(--recessed);
+    }
+    .ok { border-left: 5px solid var(--planned); }
+    .warn { border-left: 5px solid var(--risk); }
+    .bad { border-left: 5px solid var(--bad); }
+    .current { border-left: 5px solid var(--current); }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    th, td {
+      padding: 12px;
+      border-bottom: 1px solid rgba(22, 68, 64, 0.1);
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: var(--recessed); font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; }
+    code, .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 0.92em; }
+    .diagram-shell {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      overflow: auto;
+    }
+    .mermaid { display: flex; justify-content: center; min-width: 720px; }
+    .side {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 14px;
+      align-items: stretch;
+    }
+    ul.clean { list-style: none; padding: 0; margin: 0; }
+    ul.clean li {
+      position: relative;
+      padding: 8px 0 8px 18px;
+      border-bottom: 1px solid rgba(22, 68, 64, 0.08);
+    }
+    ul.clean li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 18px;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--planned);
+    }
+    details {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      padding: 14px 16px;
+    }
+    summary { cursor: pointer; font-weight: 700; }
+    @media (max-width: 920px) {
+      .layout { display: block; padding: 16px; }
+      nav { position: static; margin-bottom: 18px; }
+      nav a { display: inline-block; margin-right: 12px; border-top: 0; }
+      .grid, .grid.two, .grid.four, .side { grid-template-columns: 1fr; }
+      .hero { padding: 22px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <nav>
+      <strong>Plan Review</strong>
+      <a href="#summary">Summary</a>
+      <a href="#dashboard">Impact</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#modules">Modules</a>
+      <a href="#risks">Risk</a>
+      <a href="#verdict">Review</a>
+      <a href="#facts">Fact Sheet</a>
+    </nav>
+    <main>
+      <section class="hero" id="summary">
+        <div class="eyebrow">itsalive/1 synthesize</div>
+        <h1>Contract-first hardening for itsalive.co</h1>
+        <p class="lead">The plan stabilizes the existing platform by making its public contract executable: route tests first, then narrow route-family hardening, observability, metered-service safety, and docs that only describe verified behavior.</p>
+        <div>
+          <span class="tag">Winner: Candidate A</span>
+          <span class="tag">10 modules</span>
+          <span class="tag">Critic panel folded in</span>
+          <span class="tag">No greenfield rewrite</span>
+        </div>
+      </section>
+
+      <section id="dashboard">
+        <h2>Impact Dashboard</h2>
+        <div class="grid four">
+          <div class="card metric"><span class="num">9,923</span><span>lines in <span class="mono">workers/api/src/index.js</span></span></div>
+          <div class="card metric"><span class="num">6,163</span><span>lines in <span class="mono">workers/serve/src/index.js</span></span></div>
+          <div class="card metric"><span class="num">0</span><span>application test/spec files found in repo scan</span></div>
+          <div class="card metric"><span class="num">1,032</span><span>lines in generated <span class="mono">ITSALIVE.md</span></span></div>
+        </div>
+        <div class="grid three" style="margin-top:14px">
+          <div class="card ok"><h3>Tests Covered</h3><p>Every module has a user-level receipt plus unit, route, CLI, or Playwright coverage where appropriate.</p></div>
+          <div class="card ok"><h3>Docs Covered</h3><p>Each route module must update or prune matching <span class="mono">ITSALIVE.md</span> sections before review.</p></div>
+          <div class="card ok"><h3>Rollback Covered</h3><p>Deploy hygiene adds version stamping, rollback notes, staging/prod separation, and canary smoke checks.</p></div>
+        </div>
+      </section>
+
+      <section id="architecture">
+        <h2>Current Architecture</h2>
+        <div class="diagram-shell">
+          <pre class="mermaid">
+flowchart TD
+  CLI["CLI<br/>cli/src/index.js"]
+  API["API Worker<br/>workers/api/src/index.js<br/>9923 lines"]
+  SERVE["Serve Worker<br/>workers/serve/src/index.js<br/>6163 lines"]
+  DOCS["Generated docs<br/>ITSALIVE.md"]
+  D1["D1 schema.sql<br/>154 lines"]
+  R2["R2 uploads/static"]
+  KV["KV tokens/rate limits"]
+  EXT["Stripe / Resend / AI providers"]
+  USER["Creator and deployed app"]
+
+  USER --> CLI
+  CLI --> API
+  API --> D1
+  API --> R2
+  API --> KV
+  API --> EXT
+  SERVE --> R2
+  SERVE --> API
+  DOCS -. "documented contract may outrun tests" .-> USER
+          </pre>
+        </div>
+      </section>
+
+      <section>
+        <h2>Planned Architecture</h2>
+        <div class="diagram-shell">
+          <pre class="mermaid">
+flowchart TD
+  H["1 Harness + schema + deploy hygiene"]
+  T["2 Security threat model"]
+  D["3 Deploy + serve + doctor v0"]
+  A["4 Auth + data"]
+  M["5 Media uploads"]
+  F["6 Functions + secrets"]
+  O["7 Observability"]
+  P["8 Metered services"]
+  W["9 Owner ops"]
+  X["10 Docs + CLI alignment"]
+  R["Risk Ledger + runbooks"]
+
+  H --> T
+  T --> D
+  T --> A
+  D --> M
+  D --> F
+  A --> O
+  D --> O
+  O --> P
+  A --> P
+  P --> W
+  O --> W
+  W --> X
+  M --> X
+  F --> X
+  A --> X
+  R -. gates every module .-> H
+  R -. gates every module .-> X
+          </pre>
+        </div>
+      </section>
+
+      <section id="modules">
+        <h2>Change Breakdown</h2>
+        <div class="side">
+          <div class="card current">
+            <h3>Current State</h3>
+            <ul class="clean">
+              <li>Feature-rich CLI and Workers exist, but route behavior is not backed by visible automated tests.</li>
+              <li>Two large Worker entrypoints carry most behavior and create high merge and review risk.</li>
+              <li><span class="mono">schema.sql</span> appears narrower than runtime route usage.</li>
+              <li><span class="mono">ITSALIVE.md</span> is useful as a public contract but can become product-wrong if not verified.</li>
+            </ul>
+          </div>
+          <div class="card ok">
+            <h3>Planned State</h3>
+            <ul class="clean">
+              <li>Route harness and schema/deploy safety land before behavior changes.</li>
+              <li>Security threat model sets rules before auth, provider, function, and docs work.</li>
+              <li>Media and function runtime are split because uploads and code execution have different risk classes.</li>
+              <li>Observability lands before paid-provider hardening so metering is debuggable in production.</li>
+            </ul>
+          </div>
+        </div>
+        <table style="margin-top:14px">
+          <thead><tr><th>Module</th><th>Why it exists</th><th>Main review gate</th></tr></thead>
+          <tbody>
+            <tr><td>Harness/schema/deploy hygiene</td><td>Stop guessing; make route behavior and migration drift visible.</td><td>One-command smoke plus schema drift report.</td></tr>
+            <tr><td>Threat model</td><td>Prevent tests from blessing unsafe current behavior.</td><td>STRIDE-style security artifact.</td></tr>
+            <tr><td>Deploy/serve</td><td>Creator first-success path.</td><td>Mocked deploy and served app fetch.</td></tr>
+            <tr><td>Auth/data</td><td>Core end-user trust boundary.</td><td>Cross-user, anonymous, cross-app permission receipt.</td></tr>
+            <tr><td>Media uploads</td><td>Static asset contract without code-execution risk.</td><td>Upload, serve, image transform, invalid input rejection.</td></tr>
+            <tr><td>Functions/secrets</td><td>Scoped execution and secret access.</td><td>Cross-tenant escape denial.</td></tr>
+            <tr><td>Observability</td><td>Make incidents debuggable before paid routes expand.</td><td>Request id, version, usage event, canary doctor probe.</td></tr>
+            <tr><td>Metered services</td><td>Provider spend and billing-abuse control.</td><td>Quota before provider fetch and concrete error UX.</td></tr>
+            <tr><td>Owner ops</td><td>Creator confidence surface.</td><td>Dashboard status, stats, credits, billing, domain state.</td></tr>
+            <tr><td>Docs/CLI alignment</td><td>Make docs a tested SDK surface.</td><td>Generated docs inventory/snapshot tied to green tests.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="risks">
+        <h2>Risk Assessment</h2>
+        <div class="grid three">
+          <div class="card bad"><h3>High</h3><p>Billing abuse through provider proxies, function runtime cross-tenant escape, schema drift hiding permission or credit failures, D1 migration data loss.</p></div>
+          <div class="card warn"><h3>Medium</h3><p>Bad Worker deploy blast radius, KV rate-limit propagation windows, webhook replay, docs drift picked up by AI builders.</p></div>
+          <div class="card ok"><h3>Mitigation Shape</h3><p>Every major risk maps to a module acceptance criterion, runbook, or ordering gate rather than an informal reminder.</p></div>
+        </div>
+      </section>
+
+      <section id="verdict">
+        <h2>Plan Review</h2>
+        <div class="grid two">
+          <div class="card ok"><h3>Good</h3><p>The plan chooses tests and contract truth over a rewrite. It splits media from executable functions, pulls observability before metered providers, and treats docs as a tested surface.</p></div>
+          <div class="card warn"><h3>Bad</h3><p>The first two modules are still infrastructure-heavy. Review discipline matters: workers need narrow ownership and must not let the harness become a Cloudflare emulator.</p></div>
+          <div class="card warn"><h3>Ugly</h3><p>The current codebase still has two large deploy units. The plan mitigates this through bounded extraction, but workers will be editing high-blast-radius files until several modules land.</p></div>
+          <div class="card current"><h3>Questions</h3><p>How much production D1 state exists outside <span class="mono">schema.sql</span>, and which Cloudflare observability destination is already available? The plan requires workers to answer both before risky modules proceed.</p></div>
+        </div>
+      </section>
+
+      <section id="facts">
+        <h2>Verification Fact Sheet</h2>
+        <details open>
+          <summary>Claims checked before rendering</summary>
+          <table style="margin-top:12px">
+            <thead><tr><th>Claim</th><th>Source</th></tr></thead>
+            <tbody>
+              <tr><td>API Worker is 9,923 lines.</td><td><span class="mono">wc -l workers/api/src/index.js</span></td></tr>
+              <tr><td>Serve Worker is 6,163 lines.</td><td><span class="mono">wc -l workers/serve/src/index.js</span></td></tr>
+              <tr><td>CLI entry file is 747 lines.</td><td><span class="mono">wc -l cli/src/index.js</span></td></tr>
+              <tr><td>Generated <span class="mono">ITSALIVE.md</span> is 1,032 lines.</td><td><span class="mono">wc -l ITSALIVE.md</span></td></tr>
+              <tr><td>No app test/spec files were found by the shallow repo scan.</td><td><span class="mono">find . -maxdepth 4 -type f -name '*test*' -o -name '*spec*'</span> returned only planning docs and issue metadata.</td></tr>
+              <tr><td>Final plan has 10 modules and selects Candidate A.</td><td><span class="mono">docs/project-plan.md</span></td></tr>
+              <tr><td>Critics all preferred Candidate A with changes.</td><td>Committed critique artifacts on task branches for <span class="mono">itsalive/32</span> through <span class="mono">itsalive/36</span>.</td></tr>
+            </tbody>
+          </table>
+        </details>
+      </section>
+    </main>
+  </div>
+  <script>
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: "base",
+      themeVariables: {
+        primaryColor: "#e7f2ef",
+        primaryTextColor: "#163432",
+        primaryBorderColor: "#087f5b",
+        lineColor: "#25637a",
+        secondaryColor: "#edf3f1",
+        tertiaryColor: "#fff7ed",
+        fontFamily: "IBM Plex Sans"
+      }
+    });
+  </script>
+</body>
+</html>
